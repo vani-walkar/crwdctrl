@@ -28,7 +28,7 @@ function IssueReview({ report, hubName }: { report: IssueReport; hubName: string
           {issueReportLabels[report.status]}
         </span>
       </div>
-      <ReportPhoto photo={report.photo} alt={`Tamper evidence for ${hubName}`} />
+      {report.photo && <ReportPhoto photo={report.photo} alt={`Tamper evidence for ${hubName}`} />}
       {report.status === 'pending' && (
         <div className="report-actions">
           <button className="button primary" type="button" disabled={saving}
@@ -43,13 +43,12 @@ function IssueReview({ report, hubName }: { report: IssueReport; hubName: string
 }
 
 export default function HostIssueReports() {
-  const { hubs, issueReports, issueReportsError } = useGame()
+  const { hubs, issueReports } = useGame()
 
   return (
     <section className="card report-body">
       <h2>Tamper reports</h2>
-      {issueReportsError && <p className="notice" role="alert">Could not load tamper reports.</p>}
-      {!issueReports.length && !issueReportsError && <p className="muted">No reports yet.</p>}
+      {!issueReports.length && <p className="muted">No reports yet.</p>}
       {issueReports.length > 0 && (
         <ul className="host-reports">
           {issueReports.map((report) => (

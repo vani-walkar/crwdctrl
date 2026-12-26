@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { BrowserRouter, NavLink, Route, Routes } from 'react-router-dom'
 import { Crosshair, Flag, Moon, Radio, SlidersHorizontal, Sun, Trophy } from 'lucide-react'
-import { GameProvider } from './context/GameContext'
+import { GameProvider, useGame } from './context/GameContext'
 import LobbyPage from './pages/LobbyPage'
 import RoleRevealPage from './pages/RoleRevealPage'
 import PlayPage from './pages/PlayPage'
@@ -14,6 +14,16 @@ const links = [
   { to: '/leaderboard', label: 'Ranks', icon: Trophy },
   { to: '/host', label: 'Host', icon: SlidersHorizontal },
 ]
+
+function GameConnection() {
+  const { connectionError, reconnect } = useGame()
+  return connectionError && (
+    <div className="card" role="status">
+      <p>{connectionError}</p>
+      <button className="button secondary" onClick={reconnect}>Reconnect</button>
+    </div>
+  )
+}
 
 export default function App() {
   const [dark, setDark] = useState(() => localStorage.getItem('chor-police-theme') === 'dark')
@@ -40,6 +50,7 @@ export default function App() {
             </button>
           </header>
           <main>
+            <GameConnection />
             <Routes>
               <Route path="/" element={<LobbyPage />} />
               <Route path="/role" element={<RoleRevealPage />} />

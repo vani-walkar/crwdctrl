@@ -1,10 +1,27 @@
 import { ArrowUpRight, Flag } from 'lucide-react'
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { useGame } from '../context/GameContext'
 
 export default function LobbyPage() {
-  const [code, setCode] = useState(() => sessionStorage.getItem('chor-police-join-code') ?? '')
+  const [searchParams] = useSearchParams()
+  const [code, setCode] = useState(() => {
+    const inviteCode = searchParams.get('code')?.toUpperCase() ?? ''
+    return /^[A-Z0-9]{6}$/.test(inviteCode) ? inviteCode : ''
+  })
+  const [name, setName] = useState('')
+  const [busy, setBusy] = useState(false)
+  const { room, ready, message, joinRoom, leaveRoom } = useGame()
   const navigate = useNavigate()
+
+  async function join() {
+    setBusy(true)
+    try {
+      if (await joinRoom(code, name)) navigate('/role')
+    } finally {
+      setBusy(false)
+    }
+  }
 
   return (
     <div className="page">
@@ -13,21 +30,34 @@ export default function LobbyPage() {
         <span className="hero-label"><span /> Campus game</span>
         <h1>Chor-<br />Police<span>.</span></h1>
       </section>
-
       <section className="card">
-        <h2>Join the game</h2>
-        <form className="join-form" onSubmit={(event) => {
-          event.preventDefault()
-          const joinCode = code.trim()
-          if (!joinCode) return
-          sessionStorage.setItem('chor-police-join-code', joinCode)
-          navigate('/role')
-        }}>
-          <label htmlFor="join-code">Join code</label>
-          <input id="join-code" value={code} onChange={(event) => setCode(event.target.value.toUpperCase())}
-            placeholder="Enter your event code" autoCapitalize="characters" autoComplete="off" required />
-          <button className="button primary" type="submit">Enter play <ArrowUpRight size={19} /></button>
-        </form>
+        {room ? (
+          <>
+            <h2>Room {room.code}</h2>
+            <p>{room.squads.length} squads joined</p>
+            <div className="host-actions">
+              <Link className="button primary" to={room.isHost ? '/host' : '/role'}>
+                {room.isHost ? 'Host controls' : 'View match'}
+              </Link>
+              <button className="button secondary" disabled={!ready} onClick={() => void leaveRoom()}>Leave room</button>
+            </div>
+          </>
+        ) : (
+          <>
+            <h2>Join the game</h2>
+            <form className="join-form" onSubmit={(event) => { event.preventDefault(); void join() }}>
+              <label htmlFor="join-code">Join code</label>
+              <input id="join-code" value={code} onChange={(event) => setCode(event.target.value.toUpperCase())}
+                maxLength={6} minLength={6} autoCapitalize="characters" autoComplete="off" required />
+              <label htmlFor="squad-name">Squad name</label>
+              <input id="squad-name" value={name} onChange={(event) => setName(event.target.value)}
+                maxLength={40} required />
+              <button className="button primary" type="submit" disabled={!ready || busy}>Join game <ArrowUpRight size={19} /></button>
+            </form>
+            <Link className="text-button" to="/host">Host a game</Link>
+          </>
+        )}
+        {message && <p className="notice" role="status">{message}</p>}
       </section>
     </div>
   )

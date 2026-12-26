@@ -20,7 +20,6 @@ export default function ReportIssueModal({ hub, onSubmit, onClose }: {
         {photo ? (
           <>
             <ReportPhoto photo={photo} alt={`Captured photo of ${hub.name}`} />
-            <p className="muted">Host review is available in this browser.</p>
             {error && <p className="notice" role="alert">{error}</p>}
             <div className="report-actions">
               <button className="button secondary" type="button" disabled={sending} onClick={() => {
@@ -33,8 +32,8 @@ export default function ReportIssueModal({ hub, onSubmit, onClose }: {
                 try {
                   await onSubmit(photo)
                   onClose()
-                } catch {
-                  setError('Could not submit the photo. Please try again.')
+                } catch (cause) {
+                  setError(cause instanceof Error ? cause.message : 'Could not submit the photo. Please try again.')
                   setSending(false)
                 }
               }}>{sending ? 'Sending…' : 'Send to host'}</button>

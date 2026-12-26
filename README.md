@@ -51,3 +51,9 @@ Build the remaining frontend for the **Chor-Police** React + TypeScript + Vite P
 ### Output Requirements
 - Verify `npm run build` succeeds with zero TypeScript errors.
 - Keep all components clean, small, and modular so this repo can be mounted later.
+
+## Game API
+
+The [Chor-Police Game API](chor-police-api/README.md) contains the Express and Socket.IO lobby server and local setup instructions.
+
+

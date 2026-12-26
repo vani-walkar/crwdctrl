@@ -58,7 +58,7 @@ export default function TamperCamera({ onCapture }: { onCapture: (photo: Blob) =
       setError('Could not capture the photo. Try again.')
       return
     }
-    const scale = Math.min(1, 1280 / Math.max(player.videoWidth, player.videoHeight))
+    const scale = Math.min(1, 720 / Math.max(player.videoWidth, player.videoHeight))
     canvas.width = Math.round(player.videoWidth * scale)
     canvas.height = Math.round(player.videoHeight * scale)
     setCapturing(true)
@@ -67,7 +67,7 @@ export default function TamperCamera({ onCapture }: { onCapture: (photo: Blob) =
       setCapturing(false)
       if (photo) onCapture(photo)
       else setError('Could not capture the photo. Try again.')
-    }, 'image/jpeg', 0.82)
+    }, 'image/jpeg', 0.72)
   }
 
   return (

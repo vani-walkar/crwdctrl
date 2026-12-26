@@ -1,0 +1,7 @@
+{
+  "name": "crwdctrl",
+  "private": true,
+  "scripts": {
+    "build": "npm --prefix server run build && npm --prefix chor-police-web run build"
+  }
+}

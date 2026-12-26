@@ -1,20 +1,15 @@
 import { useGame } from '../context/GameContext'
 import { money } from '../lib/gameRules'
 
-const rivals = [
-  { name: 'Midnight Relay', totalCash: 1850, steals: 5, busts: 2, raids: 1 },
-  { name: 'Quad Patrol', totalCash: 1420, steals: 3, busts: 4, raids: 1 },
-  { name: 'Gatecrashers', totalCash: 850, steals: 2, busts: 1, raids: 0 },
-]
-
 export default function LeaderboardPage() {
-  const { squad } = useGame()
-  const standings = [{ ...squad, current: true }, ...rivals.map((rival) => ({ ...rival, current: false }))]
+  const { room } = useGame()
+  const standings = (room?.squads ?? []).map((squad) => ({ ...squad, current: squad.name === room?.squad?.name }))
     .sort((a, b) => b.totalCash - a.totalCash)
 
   return (
     <div className="page">
       <div className="page-title"><h1>Leaderboard</h1><p>Squad standings by total cash</p></div>
+      {!standings.length && <p className="notice">Standings appear when squads join a room.</p>}
       <ol className="standings">
         {standings.map((team, index) => (
           <li key={team.name} className={team.current ? 'card standing current' : 'card standing'}>

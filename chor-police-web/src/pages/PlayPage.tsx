@@ -1,15 +1,17 @@
-import { useCallback, useState } from 'react'
+import { lazy, Suspense, useCallback, useState } from 'react'
 import { Flag, QrCode, TriangleAlert } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import CampusMap from '../components/CampusMap'
 import { HubBadges, useClock } from '../components/HubBadges'
-import QrScannerModal from '../components/QrScannerModal'
 import ReportIssueModal from '../components/ReportIssueModal'
 import { useGame } from '../context/GameContext'
-import { hubIds, money, type HubId } from '../lib/gameRules'
+import { hubIds, money, remainingTime, type HubId } from '../lib/gameRules'
 import { issueReportLabels } from '../lib/issueReports'
 
+const QrScannerModal = lazy(() => import('../components/QrScannerModal'))
+
 export default function PlayPage() {
-  const { activeClue, half, hubs, message, role, squad, scanHub, reportIssue, issueReports } = useGame()
+  const { room, ready, hubs, message, scanHub, reportIssue, issueReports } = useGame()
   const [scannerOpen, setScannerOpen] = useState(false)
   const [reportId, setReportId] = useState<HubId>()
   const [selected, setSelected] = useState<HubId>()
@@ -20,9 +22,15 @@ export default function PlayPage() {
     document.getElementById(`hub-${id}`)?.scrollIntoView({ block: 'nearest' })
   }, [])
 
+  if (!room?.role || !room.squad) {
+    return <div className="page"><section className="card"><p>Join a squad to play.</p><Link to={room ? '/role' : '/'}>Go to lobby</Link></section></div>
+  }
+  const { activeClue, half, role, squad } = room
+  const canPlay = ready && room.status === 'started'
+
   return (
     <div className="page">
-      <div className="page-title"><h1>Play</h1><p>Half {half} of 2 · {squad.name}</p></div>
+      <div className="page-title"><h1>Play</h1><p>{room.status === 'finished' ? 'Match complete' : `Half ${half} of 2 · ${remainingTime(room.deadline, now)} left`} · {squad.name}</p></div>
       <section className="card play-summary">
         <div><p className="eyebrow">Squad cash</p><strong className="cash">{money.format(squad.totalCash)}</strong></div>
         <span className="pill squad">{role}</span>
@@ -30,11 +38,11 @@ export default function PlayPage() {
       {activeClue && <div className="clue"><Flag size={19} aria-hidden="true" /><strong>Active clue · Head to {activeClue.targetHubId}</strong></div>}
       <CampusMap hubs={hubs} role={role} targetHubId={activeClue?.targetHubId} onSelectHub={onSelectHub} />
       <section className="card scan-card">
-        <button className="button primary" onClick={() => setScannerOpen(true)}><QrCode size={21} /> Scan hub QR</button>
-        <p className="eyebrow">Simulate a scan</p>
+        <button className="button primary" disabled={!canPlay} onClick={() => setScannerOpen(true)}><QrCode size={21} /> Scan hub QR</button>
+        {import.meta.env.DEV && canPlay && <><p className="eyebrow">Simulate a scan</p>
         <div className="simulator">
           {hubIds.map((id) => <button key={id} className="button secondary" onClick={() => scanHub(id)}>{id}</button>)}
-        </div>
+        </div></>}
         {message && <p className="notice" role="status">{message}</p>}
       </section>
       <section className="hub-list">
@@ -49,17 +57,21 @@ export default function PlayPage() {
               </div>
               <HubBadges hub={hub} now={now} />
               {latestReport && <p className="muted" role="status">Latest report · {issueReportLabels[latestReport.status]}</p>}
-              <button className="text-button" onClick={() => setReportId(hub.id)}>
+              <button className="text-button" disabled={!canPlay} onClick={() => setReportId(hub.id)}>
                 <TriangleAlert size={16} aria-hidden="true" /> Report Hub Issue
               </button>
             </article>
           )
         })}
       </section>
-      {scannerOpen && <QrScannerModal onClose={() => setScannerOpen(false)} onScan={(id) => {
-        scanHub(id)
-        setScannerOpen(false)
-      }} />}
+      {scannerOpen && canPlay && (
+        <Suspense fallback={<p className="notice" role="status">Loading QR scanner…</p>}>
+          <QrScannerModal onClose={() => setScannerOpen(false)} onScan={(id) => {
+            scanHub(id)
+            setScannerOpen(false)
+          }} />
+        </Suspense>
+      )}
       {reportHub && <ReportIssueModal hub={reportHub} onClose={() => setReportId(undefined)}
         onSubmit={(photo) => reportIssue(reportHub.id, photo)} />}
     </div>

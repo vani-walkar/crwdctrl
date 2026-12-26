@@ -10,21 +10,16 @@ export interface Hub {
   vaultPool: number
 }
 
-export const halfMinutes = 35
 export const money = new Intl.NumberFormat('en-IN', {
   style: 'currency',
   currency: 'INR',
   maximumFractionDigits: 0,
 })
 
-export const initialHubs: Hub[] = [
-  { id: 'H1', name: 'Main Gate', status: 'active', activeTimers: [], vaultPool: 0 },
-  { id: 'H2', name: 'Library Steps', status: 'active', activeTimers: [], vaultPool: 250 },
-  { id: 'H3', name: 'Student Centre', status: 'active', activeTimers: [], vaultPool: 0 },
-  { id: 'H4', name: 'West Courtyard', status: 'offline', activeTimers: [], vaultPool: 0 },
-  { id: 'H5', name: 'Sports Pavilion', status: 'active', activeTimers: [], vaultPool: 400 },
-  { id: 'H6', name: 'Auditorium', status: 'active', activeTimers: [], vaultPool: 0 },
-]
+export function remainingTime(deadline: number | undefined, now: number) {
+  const seconds = Math.max(0, Math.ceil(((deadline ?? now) - now) / 1000))
+  return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')
+}
 
 export function parseHubCode(value: string): HubId | undefined {
   return hubIds.find((id) => value.trim() === `CHORPOLICE:${id}`)

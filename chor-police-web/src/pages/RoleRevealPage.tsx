@@ -16,13 +16,17 @@ const roleBriefings: Record<Role, { name: string; description: string }> = {
 }
 
 export default function RoleRevealPage() {
-  const { role } = useGame()
-  const briefing = roleBriefings[role]
+  const { room } = useGame()
+  const role = room?.role
+  const briefing = role ? roleBriefings[role] : undefined
   const heading = useRef<HTMLHeadingElement>(null)
 
   useEffect(() => {
     heading.current?.focus()
-  }, [])
+  }, [role])
+
+  if (!room?.squad) return <div className="page"><section className="card"><Link to="/">Join a squad from the lobby</Link></section></div>
+  if (!briefing) return <div className="page"><section className="card"><h1>Room {room.code}</h1><p role="status">Waiting for the host to start the match.</p><ul>{room.squads.map(({ name }) => <li key={name}>{name}</li>)}</ul></section></div>
 
   return (
     <div className="page">

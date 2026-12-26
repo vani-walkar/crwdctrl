@@ -1,6 +1,7 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
-import { hubIds, initialHubs, type Hub, type HubId, type Role } from '../lib/gameRules'
-import { issueReportChannel, readIssueReports, saveIssueDecision, saveIssueReport, type IssueReport, type ReviewDecision } from '../lib/issueReports'
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createGameSocket } from '../lib/gameSocket'
+import type { Hub, HubId, Role } from '../lib/gameRules'
+import type { IssueReport, ReviewDecision } from '../lib/issueReports'
 
 interface Squad {
   name: string
@@ -10,184 +11,159 @@ interface Squad {
   raids: number
 }
 
-interface GameState {
-  squad: Squad
-  role: Role
+interface WireReport extends Omit<IssueReport, 'photo'> {
+  photo?: { type: string; data: string }
+}
+
+interface Room {
+  code: string
+  status: 'lobby' | 'started' | 'finished'
   half: 1 | 2
+  deadline?: number
+  isHost: boolean
   hubs: Hub[]
+  squads: Squad[]
+  squad?: Squad
+  role?: Role
   activeClue?: { targetHubId: HubId }
-  message: string
+  issueReports: WireReport[]
 }
 
-type Action =
-  | { type: 'scan'; hubId: HubId; now: number }
-  | { type: 'report'; hubId: HubId }
-  | { type: 'reset' | 'halftime' }
-
-const initialState: GameState = {
-  squad: { name: 'Campus Runners', totalCash: 1200, steals: 0, busts: 0, raids: 0 },
-  role: 'CHOR',
-  half: 1,
-  hubs: initialHubs,
-  message: '',
+interface Reply {
+  ok: boolean
+  error?: string
+  room?: Room
+  message?: string
 }
 
-function updateGame(state: GameState, action: Action): GameState {
-  if (action.type === 'reset') {
-    return {
-      ...state,
-      hubs: state.hubs.map((hub) => ({ ...hub, activeTimers: [] })),
-      message: 'Hub cooldowns cleared.',
-    }
-  }
-  if (action.type === 'halftime') {
-    if (state.half === 2) return state
-    return {
-      ...state,
-      half: 2,
-      role: state.role === 'CHOR' ? 'POLICE' : 'CHOR',
-      activeClue: undefined,
-      message: 'Halftime complete. Your squad has switched roles.',
-    }
-  }
-  if (!('hubId' in action)) return state
-  const hub = state.hubs.find(({ id }) => id === action.hubId)
-  if (!hub) return state
-  if (action.type === 'report') {
-    return { ...state, message: `Tamper photo submitted for ${hub.id}.` }
-  }
-  if (hub.status === 'offline') return { ...state, message: `${hub.id} is offline.` }
-  if (hub.activeTimers.some((end) => end > action.now)) {
-    return { ...state, message: `${hub.id} is on cooldown.` }
-  }
+const roomKey = 'chor-police-room'
 
-  const squad = { ...state.squad }
-  let activeClue = state.activeClue
-  let vaultPool = hub.vaultPool
-  let message: string
-  if (state.role === 'POLICE') {
-    const payout = vaultPool || 100
-    squad.totalCash += payout
-    if (vaultPool > 0) {
-      squad.raids += 1
-      vaultPool = 0
-      message = `Vault raided at ${hub.id}. +₹${payout}`
-    } else {
-      squad.busts += 1
-      message = `Bust recorded at ${hub.id}. +₹${payout}`
-    }
-  } else if (activeClue?.targetHubId === hub.id) {
-    const payout = vaultPool || 200
-    squad.totalCash += payout
-    squad.steals += 1
-    activeClue = undefined
-    vaultPool = 0
-    message = `Vault claimed at ${hub.id}. +₹${payout}`
-  } else if (activeClue) {
-    return { ...state, message: `Your clue leads to ${activeClue.targetHubId}.` }
-  } else {
-    const start = hubIds.indexOf(hub.id)
-    const next = [...state.hubs.slice(start + 1), ...state.hubs.slice(0, start)]
-    const target = next.find((candidate) => candidate.status === 'active')
-    if (!target) return { ...state, message: 'No clue targets are currently available.' }
-    squad.totalCash += 100
-    squad.steals += 1
-    vaultPool += 100
-    activeClue = { targetHubId: target.id }
-    message = `Steal recorded. +₹100. Your next clue leads to ${target.id}.`
-  }
-
-  return {
-    ...state,
-    squad,
-    activeClue,
-    message,
-    hubs: state.hubs.map((candidate) =>
-      candidate.id === hub.id
-        ? { ...hub, vaultPool, activeTimers: [action.now + 30_000] }
-        : candidate,
-    ),
-  }
+function readPhoto(photo: Blob) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result).split(',')[1])
+    reader.onerror = () => reject(new Error('Could not read the photo.'))
+    reader.readAsDataURL(photo)
+  })
 }
 
-interface GameContextValue extends GameState {
-  scanHub: (hubId: HubId) => void
-  issueReports: IssueReport[]
-  issueReportsError: boolean
-  reportIssue: (hubId: HubId, photo: Blob) => Promise<void>
-  reviewIssue: (id: string, decision: ReviewDecision) => Promise<void>
-  resetCooldowns: () => void
-  swapRoles: () => void
-}
-
-const GameContext = createContext<GameContextValue | null>(null)
-
-export function GameProvider({ children }: { children: ReactNode }) {
-  const [state, setState] = useState(initialState)
-  const [issueReports, setIssueReports] = useState<IssueReport[]>([])
-  const [issueReportsError, setIssueReportsError] = useState(false)
-  const channel = useRef<BroadcastChannel | null>(null)
-  const latestRead = useRef(0)
-
-  const refreshReports = useCallback(async () => {
-    const read = ++latestRead.current
-    try {
-      const reports = await readIssueReports()
-      if (read !== latestRead.current) return
-      setIssueReports(reports)
-      setIssueReportsError(false)
-    } catch {
-      if (read === latestRead.current) setIssueReportsError(true)
-    }
-  }, [])
+function useLiveGame() {
+  const [message, setMessage] = useState('')
+  const [connectionError, setConnectionError] = useState('')
+  const [ready, setReady] = useState(false)
+  const [room, setRoom] = useState<Room>()
+  const [socket] = useState(() => createGameSocket(setConnectionError))
 
   useEffect(() => {
-    const onChange = () => { void refreshReports() }
-    if (typeof BroadcastChannel !== 'undefined') {
-      channel.current = new BroadcastChannel(issueReportChannel)
-      channel.current.addEventListener('message', onChange)
+    let active = true
+    function setCurrent(next: Room) {
+      sessionStorage.setItem(roomKey, next.code)
+      setRoom(next)
     }
-    window.addEventListener('focus', onChange)
-    onChange()
+    function clearRoom() {
+      sessionStorage.removeItem(roomKey)
+      setRoom(undefined)
+    }
+    async function connect() {
+      setConnectionError('')
+      const code = sessionStorage.getItem(roomKey)
+      if (code) {
+        try {
+          const reply: Reply = await socket.timeout(7000).emitWithAck('room:resume', { code })
+          if (!active || !socket.connected) return
+          if (reply.room) setCurrent(reply.room)
+          else if (reply.error === 'This room is unavailable.' || reply.error === 'This lobby is unavailable.') clearRoom()
+          else throw new Error(reply.error)
+        } catch {
+          if (active) setConnectionError('Could not restore your room. Reconnect to try again.')
+          return
+        }
+      }
+      if (active) setReady(true)
+    }
+    function disconnect() {
+      setReady(false)
+      setConnectionError('Disconnected from the Game API. Reconnecting…')
+    }
+    function connectionFailed(error: Error) {
+      setReady(false)
+      setConnectionError(error.message)
+    }
+    socket.on('connect', connect)
+    socket.on('disconnect', disconnect)
+    socket.on('connect_error', connectionFailed)
+    socket.on('room:state', setCurrent)
+    socket.on('room:left', clearRoom)
+    socket.connect()
     return () => {
-      latestRead.current += 1
-      window.removeEventListener('focus', onChange)
-      channel.current?.close()
-      channel.current = null
+      active = false
+      socket.off('connect', connect)
+      socket.off('disconnect', disconnect)
+      socket.off('connect_error', connectionFailed)
+      socket.off('room:state', setCurrent)
+      socket.off('room:left', clearRoom)
+      socket.disconnect()
     }
-  }, [refreshReports])
+  }, [socket])
 
-  function dispatch(action: Action) {
-    setState((current) => updateGame(current, action))
+  async function request(event: string, body?: object) {
+    if (!ready || !socket.connected) throw new Error('Connect to the Game API first.')
+    let reply: Reply
+    try {
+      reply = await socket.timeout(7000).emitWithAck(event, body)
+    } catch {
+      throw new Error('The server did not respond. Check the current room state before retrying.')
+    }
+    if (!reply.ok) throw new Error(reply.error ?? 'The request failed.')
+    return reply
   }
 
-  async function reportIssue(hubId: HubId, photo: Blob) {
-    await saveIssueReport(hubId, photo)
-    channel.current?.postMessage('changed')
-    dispatch({ type: 'report', hubId })
-    await refreshReports()
+  async function run(event: string, body?: object) {
+    setMessage('')
+    try {
+      const result = await request(event, body)
+      if (result.message) setMessage(result.message)
+      return true
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'The request failed.')
+      return false
+    }
   }
 
-  async function reviewIssue(id: string, decision: ReviewDecision) {
-    await saveIssueDecision(id, decision)
-    channel.current?.postMessage('changed')
-    await refreshReports()
-  }
+  const wireReports = room?.issueReports
+  const issueReports = useMemo<IssueReport[]>(() => (wireReports ?? []).map(({ photo, ...report }) => ({
+    ...report,
+    photo: photo ? new Blob([Uint8Array.from(atob(photo.data), (byte) => byte.charCodeAt(0))], { type: photo.type }) : undefined,
+  })), [wireReports])
 
-  return (
-    <GameContext.Provider value={{
-      ...state,
-      issueReports,
-      issueReportsError,
-      scanHub: (hubId) => dispatch({ type: 'scan', hubId, now: Date.now() }),
-      reportIssue,
-      reviewIssue,
-      resetCooldowns: () => dispatch({ type: 'reset' }),
-      swapRoles: () => dispatch({ type: 'halftime' }),
-    }}>
-      {children}
-    </GameContext.Provider>
-  )
+  return {
+    room, ready, connectionError, message, issueReports,
+    hubs: room?.hubs ?? [],
+    reconnect: () => { socket.disconnect(); socket.connect() },
+    createRoom: () => run('room:create'),
+    joinRoom: (code: string, name: string) => run('room:join', { code, name }),
+    startRoom: () => run('room:start'),
+    leaveRoom: async () => {
+      if (await run('room:leave')) {
+        sessionStorage.removeItem(roomKey)
+        setRoom(undefined)
+      }
+    },
+    scanHub: (hubId: HubId) => { void run('game:scan', { hubId }) },
+    swapRoles: () => { void run('game:halftime') },
+    resetCooldowns: () => { void run('game:reset') },
+    reportIssue: async (hubId: HubId, photo: Blob) => {
+      if (photo.size > 256 * 1024) throw new Error('Take a smaller photo and try again.')
+      await request('issue:report', { hubId, photo: { type: photo.type, data: await readPhoto(photo) } })
+    },
+    reviewIssue: async (id: string, status: ReviewDecision) => { await request('issue:review', { id, status }) },
+  }
+}
+
+const GameContext = createContext<ReturnType<typeof useLiveGame> | null>(null)
+
+export function GameProvider({ children }: { children: ReactNode }) {
+  return <GameContext.Provider value={useLiveGame()}>{children}</GameContext.Provider>
 }
 
 export function useGame() {
