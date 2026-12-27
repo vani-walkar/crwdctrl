@@ -1,6 +1,10 @@
 import { io } from 'socket.io-client'
 
-const { VITE_API_URL, VITE_FIREBASE_API_KEY, VITE_FIREBASE_AUTH_DOMAIN, VITE_FIREBASE_PROJECT_ID, VITE_FIREBASE_APP_ID } = import.meta.env
+const { VITE_SOCKET_URL, VITE_API_URL, VITE_FIREBASE_API_KEY, VITE_FIREBASE_AUTH_DOMAIN, VITE_FIREBASE_PROJECT_ID, VITE_FIREBASE_APP_ID } = import.meta.env
+
+export const isDuoApi = Boolean(VITE_SOCKET_URL?.trim())
+export const gameApiUrl = (VITE_SOCKET_URL?.trim() || VITE_API_URL ||
+  (import.meta.env.DEV ? 'http://127.0.0.1:3001' : window.location.origin)).replace(/\/+$/, '')
 
 async function firebaseToken() {
   const [{ initializeApp, getApps, getApp }, { getAuth, signInAnonymously }] = await Promise.all([
@@ -18,30 +22,32 @@ async function firebaseToken() {
   return user.getIdToken()
 }
 
+let pendingToken: Promise<string> | undefined
+
+export async function gameIdentity() {
+  if (VITE_FIREBASE_API_KEY) {
+    pendingToken ??= firebaseToken().finally(() => { pendingToken = undefined })
+    return { token: await pendingToken }
+  }
+  if (!import.meta.env.DEV) throw new Error('Firebase Auth is not configured.')
+
+  let localId = sessionStorage.getItem('chor-police-local-id')
+  if (!localId) {
+    localId = crypto.randomUUID()
+    sessionStorage.setItem('chor-police-local-id', localId)
+  }
+  return isDuoApi ? { devUserId: localId } : { localId }
+}
+
 export function createGameSocket(onAuthError: (error: string) => void) {
-  let identity: Promise<string> | undefined
-  return io(VITE_API_URL || (import.meta.env.DEV ? 'http://127.0.0.1:3001' : window.location.origin), {
+  return io(gameApiUrl, {
     autoConnect: false,
     auth: async (done) => {
       try {
-        if (VITE_FIREBASE_API_KEY) {
-          identity ??= firebaseToken()
-          done({ token: await identity })
-        } else if (import.meta.env.DEV) {
-          let localId = sessionStorage.getItem('chor-police-local-id')
-          if (!localId) {
-            localId = crypto.randomUUID()
-            sessionStorage.setItem('chor-police-local-id', localId)
-          }
-          done({ localId })
-        } else {
-          throw new Error('Firebase Auth is not configured.')
-        }
+        done(await gameIdentity())
       } catch (error) {
         onAuthError(error instanceof Error ? error.message : 'Sign-in failed.')
         done({})
-      } finally {
-        identity = undefined
       }
     },
   })

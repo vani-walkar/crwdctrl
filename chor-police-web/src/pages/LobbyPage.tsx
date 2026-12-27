@@ -10,14 +10,15 @@ export default function LobbyPage() {
     return /^[A-Z0-9]{6}$/.test(inviteCode) ? inviteCode : ''
   })
   const [name, setName] = useState('')
+  const [displayName, setDisplayName] = useState('')
   const [busy, setBusy] = useState(false)
-  const { room, ready, message, joinRoom, leaveRoom } = useGame()
+  const { room, ready, message, joinRoom, leaveRoom, isDuoApi } = useGame()
   const navigate = useNavigate()
 
   async function join() {
     setBusy(true)
     try {
-      if (await joinRoom(code, name)) navigate('/role')
+      if (await joinRoom(code, name, displayName)) navigate('/role')
     } finally {
       setBusy(false)
     }
@@ -39,7 +40,9 @@ export default function LobbyPage() {
               <Link className="button primary" to={room.isHost ? '/host' : '/role'}>
                 {room.isHost ? 'Host controls' : 'View match'}
               </Link>
-              <button className="button secondary" disabled={!ready} onClick={() => void leaveRoom()}>Leave room</button>
+              <button className="button secondary" disabled={!isDuoApi && !ready} onClick={() => void leaveRoom()}>
+                {isDuoApi ? 'Exit match view' : 'Leave room'}
+              </button>
             </div>
           </>
         ) : (
@@ -49,9 +52,15 @@ export default function LobbyPage() {
               <label htmlFor="join-code">Join code</label>
               <input id="join-code" value={code} onChange={(event) => setCode(event.target.value.toUpperCase())}
                 maxLength={6} minLength={6} autoCapitalize="characters" autoComplete="off" required />
+              {isDuoApi && <>
+                <label htmlFor="display-name">Player name</label>
+                <input id="display-name" value={displayName} onChange={(event) => setDisplayName(event.target.value)}
+                  maxLength={40} autoComplete="nickname" required />
+              </>}
               <label htmlFor="squad-name">Squad name</label>
               <input id="squad-name" value={name} onChange={(event) => setName(event.target.value)}
-                maxLength={40} required />
+                maxLength={40} aria-describedby={isDuoApi ? 'duo-squad-help' : undefined} required />
+              {isDuoApi && <p id="duo-squad-help" className="muted">Use the same squad name as your teammate.</p>}
               <button className="button primary" type="submit" disabled={!ready || busy}>Join game <ArrowUpRight size={19} /></button>
             </form>
             <Link className="text-button" to="/host">Host a game</Link>

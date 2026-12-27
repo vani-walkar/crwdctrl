@@ -16,7 +16,7 @@ const roleBriefings: Record<Role, { name: string; description: string }> = {
 }
 
 export default function RoleRevealPage() {
-  const { room } = useGame()
+  const { room, isDuoApi } = useGame()
   const role = room?.role
   const briefing = role ? roleBriefings[role] : undefined
   const heading = useRef<HTMLHeadingElement>(null)
@@ -26,6 +26,15 @@ export default function RoleRevealPage() {
   }, [role])
 
   if (!room?.squad) return <div className="page"><section className="card"><Link to="/">Join a squad from the lobby</Link></section></div>
+  if (isDuoApi) return (
+    <div className="page"><section className="card">
+      <h1>Room {room.code}</h1>
+      <h2>{room.squad.name}</h2>
+      <p role="status">{room.squad.members?.length === 2 ? 'Your duo is ready.' : 'Waiting for your teammate to join.'}</p>
+      <ul>{room.squad.members?.map(({ displayName }, index) => <li key={index}>{displayName}</li>)}</ul>
+      <p>Match play is unavailable in the Duo API.</p>
+    </section></div>
+  )
   if (!briefing) return <div className="page"><section className="card"><h1>Room {room.code}</h1><p role="status">Waiting for the host to start the match.</p><ul>{room.squads.map(({ name }) => <li key={name}>{name}</li>)}</ul></section></div>
 
   return (

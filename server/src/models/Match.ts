@@ -11,6 +11,7 @@ const schema = new Schema({
   halfDurationSec: { type: Number, default: gameConfig.halfDurationSec, min: 1, required: true },
   goldenHubIds: { type: [String], enum: hubIds, default: [] },
   createdBy: { type: String, required: true },
+  lobbyVersion: { type: Number, default: 0, required: true },
 })
 
 export const Match = model('Match', schema)

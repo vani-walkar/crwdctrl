@@ -19,6 +19,7 @@ const schema = new Schema({
   matchId: { type: String, required: true },
   squadId: { type: String, required: true },
   name: { type: String, required: true },
+  nameKey: String,
   role: { type: String, enum: squadRoles },
   members: {
     type: [member],
@@ -48,5 +49,6 @@ const schema = new Schema({
 
 schema.index({ matchId: 1, squadId: 1 }, { unique: true })
 schema.index({ matchId: 1, 'members.userId': 1 }, { unique: true })
+schema.index({ matchId: 1, nameKey: 1 }, { unique: true, partialFilterExpression: { nameKey: { $type: 'string' } } })
 
 export const Squad = model('Squad', schema)

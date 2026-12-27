@@ -10,6 +10,7 @@ const schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(4000),
   MONGODB_URI: optionalText.refine((value) => !value || /^mongodb(?:\+srv)?:\/\//.test(value), 'Use a MongoDB connection URI.'),
+  CAMPUS_HUBS_JSON: optionalText,
   CLIENT_ORIGIN: z.string().trim().default('http://localhost:5173').refine((value) => {
     const url = URL.parse(value)
     return Boolean(url && ['http:', 'https:'].includes(url.protocol) && url.origin === value)

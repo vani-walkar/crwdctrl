@@ -5,8 +5,11 @@ export type Role = 'CHOR' | 'POLICE'
 export interface Hub {
   id: HubId
   name: string
+  zone?: string
+  coordinates?: { latitude: number; longitude: number }
   status: 'active' | 'offline'
   activeTimers: number[]
+  activeTimerCount?: number
   vaultPool: number
 }
 

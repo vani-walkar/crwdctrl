@@ -4,7 +4,7 @@ import { LocateFixed } from 'lucide-react'
 import { money, type Hub, type HubId, type Role } from '../lib/gameRules'
 
 const campus: L.LatLngTuple = [19.1335, 72.915]
-const coordinates: Record<HubId, L.LatLngTuple> = {
+const demoCoordinates: Record<HubId, L.LatLngTuple> = {
   H1: [19.1319, 72.9144],
   H2: [19.1341, 72.9144],
   H3: [19.1334, 72.9154],
@@ -15,14 +15,16 @@ const coordinates: Record<HubId, L.LatLngTuple> = {
 
 interface Props {
   hubs: Hub[]
-  role: Role
+  role?: Role
   targetHubId?: HubId
   onSelectHub: (id: HubId) => void
+  configuredOnly?: boolean
 }
 
-export default function CampusMap({ hubs, role, targetHubId, onSelectHub }: Props) {
+export default function CampusMap({ hubs, role, targetHubId, onSelectHub, configuredOnly = false }: Props) {
   const container = useRef<HTMLDivElement>(null)
   const map = useRef<L.Map | null>(null)
+  const fittedPins = useRef('')
   const [position, setPosition] = useState<L.LatLngTuple | null>(null)
   const [tilesUnavailable, setTilesUnavailable] = useState(false)
   const [gpsPending, setGpsPending] = useState(Boolean(navigator.geolocation))
@@ -41,6 +43,7 @@ export default function CampusMap({ hubs, role, targetHubId, onSelectHub }: Prop
     return () => {
       instance.remove()
       map.current = null
+      fittedPins.current = ''
     }
   }, [])
 
@@ -48,7 +51,13 @@ export default function CampusMap({ hubs, role, targetHubId, onSelectHub }: Prop
     const instance = map.current
     if (!instance) return
     const markers = L.layerGroup().addTo(instance)
+    const pins: L.LatLngTuple[] = []
     hubs.forEach((hub) => {
+      const location: L.LatLngTuple | undefined = hub.coordinates
+        ? [hub.coordinates.latitude, hub.coordinates.longitude]
+        : configuredOnly ? undefined : demoCoordinates[hub.id]
+      if (!location) return
+      pins.push(location)
       const offline = hub.status === 'offline'
       const target = !offline && role === 'CHOR' && hub.id === targetHubId
       const heat = !offline && role === 'POLICE' && hub.vaultPool > 0
@@ -56,7 +65,7 @@ export default function CampusMap({ hubs, role, targetHubId, onSelectHub }: Prop
       pin.textContent = hub.id
       const tooltip = document.createElement('span')
       tooltip.textContent = `${hub.name}${offline ? ' · Offline' : ''}${target ? ' · Clue target' : ''}${heat ? ` · ${money.format(hub.vaultPool)} vault pool` : ''}`
-      L.marker(coordinates[hub.id], {
+      L.marker(location, {
         title: tooltip.textContent,
         icon: L.divIcon({
           className: `hub-pin${offline ? ' pin-offline' : ''}${target ? ' pin-target' : ''}${heat ? ' pin-heat' : ''}`,
@@ -67,8 +76,13 @@ export default function CampusMap({ hubs, role, targetHubId, onSelectHub }: Prop
         .on('click', () => onSelectHub(hub.id))
         .addTo(markers)
     })
+    const pinKey = JSON.stringify(pins)
+    if (configuredOnly && pins.length && fittedPins.current !== pinKey) {
+      instance.fitBounds(L.latLngBounds(pins), { padding: [24, 24], maxZoom: 17 })
+      fittedPins.current = pinKey
+    }
     return () => { markers.remove() }
-  }, [hubs, role, targetHubId, onSelectHub])
+  }, [hubs, role, targetHubId, onSelectHub, configuredOnly])
 
   useEffect(() => {
     if (!navigator.geolocation) return

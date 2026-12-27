@@ -11,7 +11,7 @@ import { issueReportLabels } from '../lib/issueReports'
 const QrScannerModal = lazy(() => import('../components/QrScannerModal'))
 
 export default function PlayPage() {
-  const { room, ready, hubs, message, scanHub, reportIssue, issueReports } = useGame()
+  const { room, ready, hubs, message, scanHub, reportIssue, issueReports, isDuoApi } = useGame()
   const [scannerOpen, setScannerOpen] = useState(false)
   const [reportId, setReportId] = useState<HubId>()
   const [selected, setSelected] = useState<HubId>()
@@ -22,6 +22,9 @@ export default function PlayPage() {
     document.getElementById(`hub-${id}`)?.scrollIntoView({ block: 'nearest' })
   }, [])
 
+  if (isDuoApi && room?.squad) {
+    return <div className="page"><section className="card"><p>Match play is unavailable in the Duo API.</p><Link to="/role">View your duo</Link></section></div>
+  }
   if (!room?.role || !room.squad) {
     return <div className="page"><section className="card"><p>Join a squad to play.</p><Link to={room ? '/role' : '/'}>Go to lobby</Link></section></div>
   }

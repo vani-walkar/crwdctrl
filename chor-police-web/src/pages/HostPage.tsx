@@ -1,15 +1,17 @@
 import { ArrowLeftRight, RotateCcw } from 'lucide-react'
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useGame } from '../context/GameContext'
-import { money, remainingTime } from '../lib/gameRules'
+import { money, remainingTime, type HubId } from '../lib/gameRules'
 import { HubBadges, useClock } from '../components/HubBadges'
 import HostIssueReports from '../components/HostIssueReports'
+import CampusMap from '../components/CampusMap'
 
 export default function HostPage() {
-  const { room, hubs, ready, message, createRoom, startRoom, resetCooldowns, swapRoles } = useGame()
+  const { room, hubs, ready, message, createRoom, startRoom, resetCooldowns, swapRoles, isDuoApi, serverTimeOffset } = useGame()
   const [creating, setCreating] = useState(false)
-  const now = useClock()
+  const now = useClock() + serverTimeOffset
+  const selectHub = useCallback((id: HubId) => document.getElementById(`host-hub-${id}`)?.scrollIntoView({ block: 'nearest' }), [])
   const total = hubs.reduce((sum, hub) => sum + hub.vaultPool, 0)
 
   async function create() {
@@ -27,11 +29,14 @@ export default function HostPage() {
           <>
             <h2>Room {room.code}</h2>
             <p>Share this join code with your squads.</p>
-            <ul>{room.squads.map(({ name }) => <li key={name}>{name}</li>)}</ul>
+            <ul>{room.squads.map(({ name, memberCount, members }) => (
+              <li key={name}>{name}{isDuoApi && ` · ${memberCount}/2 players${members?.length ? ` · ${members.map(({ displayName }) => displayName).join(', ')}` : ''}`}</li>
+            ))}</ul>
             {room.status === 'lobby' && (
               <>
                 <p id="start-requirement" role="status">
-                  {room.squads.length} squads joined. A match needs at least two squads in addition to the host.
+                  {isDuoApi ? `${room.squads.length} squads joined. Match start is unavailable in the Duo API.`
+                    : `${room.squads.length} squads joined. A match needs at least two squads in addition to the host.`}
                 </p>
                 <div className="host-actions">
                   {import.meta.env.DEV && !import.meta.env.VITE_FIREBASE_API_KEY && (
@@ -40,14 +45,14 @@ export default function HostPage() {
                     </Link>
                   )}
                   <button className="button primary" aria-describedby="start-requirement"
-                    disabled={!ready || room.squads.length < 2} onClick={() => void startRoom()}>
+                    disabled={isDuoApi || !ready || room.squads.length < 2} onClick={() => void startRoom()}>
                     Start match
                   </button>
                 </div>
               </>
             )}
             {room.status === 'finished' && <p>Match complete.</p>}
-            {room.status === 'started' && (
+            {!isDuoApi && room.status === 'started' && (
               <>
                 <p>Half {room.half} of 2 · {remainingTime(room.deadline, now)} left</p>
                 <div className="host-actions">
@@ -62,13 +67,17 @@ export default function HostPage() {
       </section>
       {room?.isHost && (
         <>
-          <HostIssueReports />
+          {!isDuoApi && <HostIssueReports />}
+          {isDuoApi && hubs.some(({ coordinates }) => coordinates) && (
+            <CampusMap hubs={hubs} onSelectHub={selectHub} configuredOnly />
+          )}
           <section className="card">
             <div className="section-heading"><h2>Campus hubs</h2><span className="pill heat">{money.format(total)} in vaults</span></div>
             <ul className="host-hubs">
               {hubs.map((hub) => (
-                <li key={hub.id}>
+                <li key={hub.id} id={`host-hub-${hub.id}`}>
                   <div className="section-heading"><strong>{hub.id} · {hub.name}</strong><strong>{money.format(hub.vaultPool)}</strong></div>
+                  {hub.zone && <p className="muted">{hub.zone}</p>}
                   <HubBadges hub={hub} now={now} />
                 </li>
               ))}
