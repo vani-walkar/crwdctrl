@@ -23,7 +23,7 @@ export default function QrScannerModal({ onScan, onClose }: {
       })
       try {
         await reader.start(
-          { facingMode: 'environment' },
+          { facingMode: { exact: 'environment' } },
           { fps: 8 },
           (value) => {
             if (closed || accepted) return
@@ -43,11 +43,11 @@ export default function QrScannerModal({ onScan, onClose }: {
           reader.clear()
         }
       } catch {
-        if (!closed) setStatus('Camera unavailable. Check permissions or use a simulator button.')
+        if (!closed) setStatus('Rear camera unavailable. Check your camera permissions.')
       }
     }
     const reader = start().catch(() => {
-      if (!closed) setStatus('Scanner unavailable. Use a simulator button.')
+      if (!closed) setStatus('Scanner unavailable. Close and try again.')
     })
     return () => {
       closed = true

@@ -6,9 +6,9 @@ With `DEV_BYPASS_AUTH=true`, pass a different `x-dev-user-id` on REST requests f
 
 ## Connect the web app
 
-Set `VITE_SOCKET_URL=http://127.0.0.1:4000` in `chor-police-web/.env.local`, start or restart Vite, and open `http://localhost:5173/host`. Set the server's `CLIENT_ORIGIN` to the exact web address, including the port. Leave `VITE_SOCKET_URL` empty to use the original game API. In production set `VITE_SOCKET_URL` to the Duo API's HTTPS origin and configure the existing `VITE_FIREBASE_*` web variables.
+Set `VITE_SOCKET_URL=http://127.0.0.1:4000` in `chor-police-web/.env.local`, start or restart Vite, and open `http://localhost:5173/host`. Set the server's `CLIENT_ORIGIN` to the exact web address, including the port. If `VITE_SOCKET_URL` is empty, the frontend uses the original API when `VITE_API_URL` is set and otherwise opens its local demo.
 
-The Duo web app supports creating rooms, joining a duo, restoring the room on refresh, following the roster live, and previewing configured campus pins as host. Exiting the view closes the live connection and retains the player's squad membership. Match start and gameplay require the Duo game engine.
+To start a match, join at least two squads with two players each. The host can enable a solo override for a squad when needed. The backend runs both halves, scores actions, and publishes final standings. Exiting the view closes the live connection and keeps the player's squad membership.
 
 ## Lobby flow
 
@@ -16,8 +16,37 @@ The Duo web app supports creating rooms, joining a duo, restoring the room on re
 2. Each player calls `POST /api/matches/:joinCode/join` with `{"displayName":"Player A","squadName":"Team One"}`. Teammates enter the same squad name, which is matched case-insensitively. A third player cannot join a full duo. The host has a separate identity.
 3. The host and players call `GET /api/matches/:matchId/state` or emit `join_match` with `{ matchId }` to hydrate their view. Connected members receive `match_state` when a player joins. Opening the same match on a newer socket replaces the previous connection for that identity.
 
+## Gameplay protocol
+
+- `scan_hub` takes `{ hubId, enteredPin? }`. The acknowledgement includes `ok`, a message, and a result such as `waiting_for_teammate`, `steal_started`, `deposit_started`, `bust`, `raid`, or `freeze`.
+- `report_issue` takes `{ hubId, photo: { type, data } }`. `data` is base64-encoded JPEG, PNG, or WebP, up to 256 KiB. The authenticated host retrieves the photo from the report's `photoUrl`.
+- All host writes use `POST /api/matches/:matchId/host/`. The endpoints are `start`, `halftime`, `reset-cooldowns`, `squads/:squadId/solo-override` with `{ enabled }`, and `reports/:reportId/resolve` with `{ status: "approved" }` or `{ status: "rejected" }`.
+- The server emits `match_state`, `hub_updated`, `squad_updated`, `private_clue`, `leaderboard_updated`, and `notification`. Only the owning Chor squad receives its clue and PIN. Photos are accessible only to the host.
+
+One qualifying police scan claims all eligible Chor squads at its hub as a single bust. A second qualifying police request can then raid the vault or incurs a freeze. An offline hub with a recent pending report can be verified by another squad's qualifying scan within 60 seconds. This reopens the hub and resolves the report without a gameplay payout. A rejected or false report reopens the hub and deducts 25% of the reporting squad's banked cash. An approved report keeps the hub offline and deducts 50% of the flagged squad's banked cash when there is a suspect.
+
 ## Campus configuration
 
 Set `CAMPUS_HUBS_JSON` to a single-line JSON array containing one object for each ID from `H1` through `H6`. Each object requires `hubId`, `name`, `zone`, and `coordinates` with numeric `latitude` and `longitude`. Use the exact location of the physical QR sign. Optional settings are `status` (`active` or `offline`), `isReserve`, `golden`, and `vaultPool`. The configuration is copied into each new match when the host creates it. For local testing, a blank value seeds six generic hubs without coordinates.
 
-Print `CHORPOLICE:H1` through `CHORPOLICE:H6` for the corresponding signs.
+Open [the six printable hub signs](campus-hub-signs.html) in a browser and print one page per hub. Place each sign at the location configured for its hub ID. The static QR codes identify hubs, and GPS displays player position on the map. Scans do not require GPS proximity.
+
+## Railway and Vercel
+
+Deploy the `server` directory to Railway with `npm ci`, `npm run build`, `npm start`, health check `/health`, and one replica for live socket delivery. Set these Railway variables. Railway supplies `PORT`.
+
+| Variable | Value |
+| --- | --- |
+| `NODE_ENV` | `production` |
+| `MONGODB_URI` | Atlas replica-set connection URI with the game database name |
+| `CLIENT_ORIGIN` | The exact HTTPS Vercel origin |
+| `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY` | Firebase Admin service account values |
+| `GAME_PIN_SECRET` | Stable random secret of at least 32 characters |
+| `CAMPUS_HUBS_JSON` | Real names, zones, GPS pins, and initial hub settings |
+| `DEV_BYPASS_AUTH`, `DEV_SKIP_QUORUM` | `false` or omitted |
+
+Deploy `chor-police-web` to Vercel with `VITE_SOCKET_URL` set to the Railway HTTPS origin. Add `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, and `VITE_FIREBASE_APP_ID`, and enable the Firebase Anonymous sign-in provider.
+
+## Verification
+
+Run `npm run build` at the repository root. To run the Duo checklist, start a local MongoDB replica set and set `DUO_TEST_MONGODB_URI` to its loopback URI, build the server, then run `npm --prefix server run test:duo`. The suite uses an isolated, temporary database and starts its own API instance. The browser app can be exercised separately on `http://localhost:5173/host`.

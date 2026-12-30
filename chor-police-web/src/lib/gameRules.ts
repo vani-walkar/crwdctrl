@@ -10,6 +10,10 @@ export interface Hub {
   status: 'active' | 'offline'
   activeTimers: number[]
   activeTimerCount?: number
+  gameTimers?: { kind: 'steal' | 'deposit'; endsAt: number }[]
+  raidCooldownUntil?: number
+  isReserve?: boolean
+  isGolden?: boolean
   vaultPool: number
 }
 

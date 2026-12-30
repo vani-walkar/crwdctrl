@@ -2,6 +2,7 @@ import { ArrowUpRight, Flag } from 'lucide-react'
 import { useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useGame } from '../context/GameContext'
+import { isLocalDemo } from '../lib/gameSocket'
 
 export default function LobbyPage() {
   const [searchParams] = useSearchParams()
@@ -47,11 +48,11 @@ export default function LobbyPage() {
           </>
         ) : (
           <>
-            <h2>Join the game</h2>
+            <h2>{isLocalDemo ? 'Local demo' : 'Join the game'}</h2>
             <form className="join-form" onSubmit={(event) => { event.preventDefault(); void join() }}>
-              <label htmlFor="join-code">Join code</label>
+              {!isLocalDemo && <><label htmlFor="join-code">Join code</label>
               <input id="join-code" value={code} onChange={(event) => setCode(event.target.value.toUpperCase())}
-                maxLength={6} minLength={6} autoCapitalize="characters" autoComplete="off" required />
+                maxLength={6} minLength={6} autoCapitalize="characters" autoComplete="off" required /></>}
               {isDuoApi && <>
                 <label htmlFor="display-name">Player name</label>
                 <input id="display-name" value={displayName} onChange={(event) => setDisplayName(event.target.value)}
@@ -61,7 +62,7 @@ export default function LobbyPage() {
               <input id="squad-name" value={name} onChange={(event) => setName(event.target.value)}
                 maxLength={40} aria-describedby={isDuoApi ? 'duo-squad-help' : undefined} required />
               {isDuoApi && <p id="duo-squad-help" className="muted">Use the same squad name as your teammate.</p>}
-              <button className="button primary" type="submit" disabled={!ready || busy}>Join game <ArrowUpRight size={19} /></button>
+              <button className="button primary" type="submit" disabled={!ready || busy}>{isLocalDemo ? 'Play demo' : 'Join game'} <ArrowUpRight size={19} /></button>
             </form>
             <Link className="text-button" to="/host">Host a game</Link>
           </>

@@ -8,10 +8,14 @@ const schema = new Schema({
   joinCode: { type: String, required: true, unique: true },
   status: { type: String, enum: matchStatuses, default: 'lobby', required: true },
   startedAt: Date,
+  phaseEndsAt: Date,
+  nextTickAt: Date,
   halfDurationSec: { type: Number, default: gameConfig.halfDurationSec, min: 1, required: true },
   goldenHubIds: { type: [String], enum: hubIds, default: [] },
   createdBy: { type: String, required: true },
   lobbyVersion: { type: Number, default: 0, required: true },
 })
+
+schema.index({ status: 1, nextTickAt: 1 })
 
 export const Match = model('Match', schema)

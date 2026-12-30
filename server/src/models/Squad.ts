@@ -12,6 +12,7 @@ const clue = new Schema({
   targetHubId: { type: String, enum: hubIds, required: true },
   clueText: { type: String, required: true },
   pinHash: { type: String, required: true },
+  pinNonce: String,
   pinExpiresAt: { type: Date, required: true },
 }, { _id: false })
 

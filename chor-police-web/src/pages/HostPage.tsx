@@ -1,18 +1,21 @@
 import { ArrowLeftRight, RotateCcw } from 'lucide-react'
-import { useCallback, useState } from 'react'
+import { lazy, Suspense, useCallback, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useGame } from '../context/GameContext'
 import { money, remainingTime, type HubId } from '../lib/gameRules'
 import { HubBadges, useClock } from '../components/HubBadges'
 import HostIssueReports from '../components/HostIssueReports'
-import CampusMap from '../components/CampusMap'
+import { isLocalDemo } from '../lib/gameSocket'
+
+const CampusMap = lazy(() => import('../components/CampusMap'))
 
 export default function HostPage() {
-  const { room, hubs, ready, message, createRoom, startRoom, resetCooldowns, swapRoles, isDuoApi, serverTimeOffset } = useGame()
+  const { room, hubs, ready, message, createRoom, startRoom, resetCooldowns, swapRoles, setSoloOverride, isDuoApi, serverTimeOffset } = useGame()
   const [creating, setCreating] = useState(false)
   const now = useClock() + serverTimeOffset
   const selectHub = useCallback((id: HubId) => document.getElementById(`host-hub-${id}`)?.scrollIntoView({ block: 'nearest' }), [])
   const total = hubs.reduce((sum, hub) => sum + hub.vaultPool, 0)
+  const canStart = Boolean(room && room.squads.length >= 2 && (!isDuoApi || room.squads.every((squad) => squad.memberCount === 2 || squad.soloOverride)))
 
   async function create() {
     setCreating(true)
@@ -28,31 +31,36 @@ export default function HostPage() {
         {room?.isHost && (
           <>
             <h2>Room {room.code}</h2>
-            <p>Share this join code with your squads.</p>
-            <ul>{room.squads.map(({ name, memberCount, members }) => (
-              <li key={name}>{name}{isDuoApi && ` · ${memberCount}/2 players${members?.length ? ` · ${members.map(({ displayName }) => displayName).join(', ')}` : ''}`}</li>
+            <p>{isLocalDemo ? 'Local demo with simulated squads.' : 'Share this join code with your squads.'}</p>
+            <ul>{room.squads.map(({ squadId, name, memberCount, members, soloOverride }) => (
+              <li key={name}>
+                {name}{isDuoApi && ` · ${memberCount}/2 players${members?.length ? ` · ${members.map(({ displayName }) => displayName).join(', ')}` : ''}`}
+                {isDuoApi && squadId && room.status !== 'finished' && <button className="text-button" type="button"
+                  aria-label={`Solo override for ${name}`} aria-pressed={Boolean(soloOverride)} disabled={!ready}
+                  onClick={() => void setSoloOverride(squadId, !soloOverride)}>{soloOverride ? 'Solo override on' : 'Enable solo override'}</button>}
+              </li>
             ))}</ul>
             {room.status === 'lobby' && (
               <>
                 <p id="start-requirement" role="status">
-                  {isDuoApi ? `${room.squads.length} squads joined. Match start is unavailable in the Duo API.`
+                  {isDuoApi ? `${room.squads.length} squads joined. Start with at least two squads, each with two players or a solo override.`
                     : `${room.squads.length} squads joined. A match needs at least two squads in addition to the host.`}
                 </p>
                 <div className="host-actions">
-                  {import.meta.env.DEV && !import.meta.env.VITE_FIREBASE_API_KEY && (
+                  {!isLocalDemo && import.meta.env.DEV && !import.meta.env.VITE_FIREBASE_API_KEY && (
                     <Link className="button secondary" to={`/?code=${room.code}`} target="_blank" rel="noopener">
                       Open player lobby in a new tab
                     </Link>
                   )}
                   <button className="button primary" aria-describedby="start-requirement"
-                    disabled={isDuoApi || !ready || room.squads.length < 2} onClick={() => void startRoom()}>
+                    disabled={!ready || !canStart} onClick={() => void startRoom()}>
                     Start match
                   </button>
                 </div>
               </>
             )}
             {room.status === 'finished' && <p>Match complete.</p>}
-            {!isDuoApi && room.status === 'started' && (
+            {room.status === 'started' && (
               <>
                 <p>Half {room.half} of 2 · {remainingTime(room.deadline, now)} left</p>
                 <div className="host-actions">
@@ -67,9 +75,11 @@ export default function HostPage() {
       </section>
       {room?.isHost && (
         <>
-          {!isDuoApi && <HostIssueReports />}
+          <HostIssueReports />
           {isDuoApi && hubs.some(({ coordinates }) => coordinates) && (
-            <CampusMap hubs={hubs} onSelectHub={selectHub} configuredOnly />
+            <Suspense fallback={<p role="status">Loading campus map…</p>}>
+              <CampusMap hubs={hubs} onSelectHub={selectHub} configuredOnly />
+            </Suspense>
           )}
           <section className="card">
             <div className="section-heading"><h2>Campus hubs</h2><span className="pill heat">{money.format(total)} in vaults</span></div>

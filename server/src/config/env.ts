@@ -11,6 +11,7 @@ const schema = z.object({
   PORT: z.coerce.number().int().min(1).max(65535).default(4000),
   MONGODB_URI: optionalText.refine((value) => !value || /^mongodb(?:\+srv)?:\/\//.test(value), 'Use a MongoDB connection URI.'),
   CAMPUS_HUBS_JSON: optionalText,
+  GAME_PIN_SECRET: optionalText.refine((value) => !value || value.length >= 32, 'Use at least 32 characters.'),
   CLIENT_ORIGIN: z.string().trim().default('http://localhost:5173').refine((value) => {
     const url = URL.parse(value)
     return Boolean(url && ['http:', 'https:'].includes(url.protocol) && url.origin === value)
@@ -26,6 +27,7 @@ const schema = z.object({
       if (settings[key]) ctx.addIssue({ code: 'custom', path: [key], message: 'Must be false in production.' })
     }
     if (!settings.MONGODB_URI) ctx.addIssue({ code: 'custom', path: ['MONGODB_URI'], message: 'Required in production.' })
+    if (!settings.GAME_PIN_SECRET) ctx.addIssue({ code: 'custom', path: ['GAME_PIN_SECRET'], message: 'Required in production.' })
     if (!settings.CLIENT_ORIGIN.startsWith('https://')) {
       ctx.addIssue({ code: 'custom', path: ['CLIENT_ORIGIN'], message: 'Use the deployed HTTPS web origin in production.' })
     }

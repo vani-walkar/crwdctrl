@@ -10,6 +10,7 @@ import { ScanLog } from './models/ScanLog'
 import { TamperReport } from './models/TamperReport'
 import { matchesRouter } from './routes/matches'
 import { configureSocket } from './socket'
+import { startMatchTicker } from './services/matchTicker'
 
 const handleError: ErrorRequestHandler = (error, _request, response, next) => {
   if (response.headersSent) {
@@ -44,6 +45,7 @@ async function start() {
 
   const http = createServer(app)
   const { publish } = configureSocket(http)
+  startMatchTicker(publish)
   app.use('/api/matches', express.json({ limit: '16kb' }), matchesRouter(publish))
   app.use(handleError)
   const host = env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1'

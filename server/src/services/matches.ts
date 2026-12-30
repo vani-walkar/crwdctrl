@@ -6,6 +6,8 @@ import { gameConfig } from '../config/gameConfig'
 import { Hub } from '../models/Hub'
 import { Match } from '../models/Match'
 import { Squad } from '../models/Squad'
+import { TamperReport } from '../models/TamperReport'
+import { cluePin } from './clues'
 
 export class MatchError extends Error {
   constructor(readonly status: number, message: string) {
@@ -13,7 +15,7 @@ export class MatchError extends Error {
   }
 }
 
-function requireDatabase() {
+export function requireDatabase() {
   if (mongoose.connection.readyState !== 1) {
     throw new MatchError(503, 'Match storage is unavailable.')
   }
@@ -24,6 +26,10 @@ export async function createMatch(userId: string) {
   const matchId = randomUUID()
   const hubDocuments = campusHubs.map(({ golden, ...hub }) => ({ ...hub, matchId }))
   const goldenHubIds = campusHubs.filter(({ golden }) => golden).map(({ hubId }) => hubId)
+  if (!goldenHubIds.length) {
+    const eligible = hubDocuments.filter((hub) => !('status' in hub) || hub.status === 'active')
+    if (eligible.length) goldenHubIds.push(eligible[randomInt(eligible.length)].hubId)
+  }
 
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const joinCode = randomInt(36 ** 6).toString(36).padStart(6, '0').toUpperCase()
@@ -74,17 +80,24 @@ export async function loadMatchState(matchId: string) {
   return mongoose.connection.transaction((session) => readMatchState(matchId, session), { readConcern: { level: 'snapshot' } })
 }
 
-async function readMatchState(matchId: string, session: ClientSession) {
+export async function readMatchState(matchId: string, session: ClientSession) {
   const match = await Match.findOne({ matchId }).session(session).lean()
   if (!match) throw new MatchError(404, 'Match not found.')
-  const hubs = await Hub.find({ matchId }).session(session).sort({ hubId: 1 }).lean()
-  const squads = await Squad.find({ matchId }).session(session).sort({ name: 1 }).lean()
-  return { match, hubs, squads }
+  const hubs = (await Hub.find({ matchId }).session(session).sort({ hubId: 1 }).lean()).map(({ activeTimers, ...hub }) => ({ ...hub,
+    activeTimers: activeTimers.map(({ timerId, squadId, kind, endsAt, payoutPreview, targetHubId, pinHash }) => ({
+      timerId, squadId, kind, endsAt, payoutPreview, targetHubId, pinHash,
+    })),
+  }))
+  const squads = (await Squad.find({ matchId }).session(session).sort({ name: 1 }).lean()).map(({ stats, ...squad }) => ({ ...squad,
+    stats: { steals: stats?.steals ?? 0, busts: stats?.busts ?? 0, raids: stats?.raids ?? 0 },
+  }))
+  const reports = await TamperReport.find({ matchId }).sort({ createdAt: -1 }).lean()
+  return { match, hubs, squads, reports }
 }
 
-type MatchState = Awaited<ReturnType<typeof loadMatchState>>
+export type MatchState = Awaited<ReturnType<typeof loadMatchState>>
 
-export function viewFor({ match, hubs, squads }: MatchState, userId: string) {
+export function viewFor({ match, hubs, squads, reports }: MatchState, userId: string) {
   const isHost = match.createdBy === userId
   const squad = squads.find(({ members }) => members.some((member) => member.userId === userId))
   if (!isHost && !squad) throw new MatchError(403, 'Join this match first.')
@@ -94,9 +107,18 @@ export function viewFor({ match, hubs, squads }: MatchState, userId: string) {
     joinCode: match.joinCode,
     status: match.status,
     startedAt: match.startedAt,
+    phaseEndsAt: match.phaseEndsAt,
     halfDurationSec: match.halfDurationSec,
     lobbyVersion: match.lobbyVersion ?? 0,
     isHost,
+    reports: reports.map((report) => ({
+      id: report._id.toString(), hubId: report.hubId, status: report.status, createdAt: report.createdAt,
+      ...(isHost ? {
+        photoUrl: report.photoUrl,
+        reporter: squads.find((entry) => entry.squadId === report.reportedBySquadId)?.name,
+        suspect: squads.find((entry) => entry.squadId === report.suspectSquadId)?.name,
+      } : {}),
+    })),
     hubs: hubs.map((hub) => ({
       hubId: hub.hubId,
       name: hub.name,
@@ -117,7 +139,7 @@ export function viewFor({ match, hubs, squads }: MatchState, userId: string) {
       totalCash: entry.totalCash,
       stats: entry.stats,
       memberCount: entry.members.length,
-      ...(isHost ? { members: entry.members.map(({ displayName }) => ({ displayName })), role: entry.role } : {}),
+      ...(isHost ? { members: entry.members.map(({ displayName }) => ({ displayName })), role: entry.role, soloOverride: entry.soloOverride } : {}),
     })),
     squad: squad && {
       squadId: squad.squadId,
@@ -131,6 +153,7 @@ export function viewFor({ match, hubs, squads }: MatchState, userId: string) {
         targetHubId: squad.activeClue.targetHubId,
         clueText: squad.activeClue.clueText,
         pinExpiresAt: squad.activeClue.pinExpiresAt,
+        pin: squad.activeClue.pinNonce ? cluePin(squad.activeClue.pinNonce) : undefined,
       },
       getawayUntil: squad.getawayUntil,
       freezeUntil: squad.freezeUntil,

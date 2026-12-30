@@ -6,12 +6,16 @@ export interface IssueReport {
   id: string
   hubId: HubId
   photo?: Blob
+  photoUrl?: string
+  reporter?: string
+  suspect?: string
   submittedAt: number
-  status: 'pending' | ReviewDecision
+  status: 'pending' | 'false_report' | ReviewDecision
 }
 
 export const issueReportLabels: Record<IssueReport['status'], string> = {
   pending: 'Pending review',
   confirmed: 'Confirmed',
   dismissed: 'Dismissed',
+  false_report: 'False report',
 }

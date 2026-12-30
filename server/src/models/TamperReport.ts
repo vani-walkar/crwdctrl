@@ -6,6 +6,8 @@ const schema = new Schema({
   hubId: { type: String, enum: hubIds, required: true },
   reportedBySquadId: { type: String, required: true },
   photoUrl: { type: String, required: true },
+  photo: { type: Buffer, select: false },
+  photoType: { type: String, select: false },
   suspectSquadId: String,
   status: { type: String, enum: ['pending', 'approved', 'rejected', 'false_report'], default: 'pending', required: true },
   createdAt: { type: Date, default: Date.now, required: true },

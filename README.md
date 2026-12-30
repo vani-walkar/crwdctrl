@@ -54,6 +54,8 @@ Build the remaining frontend for the **Chor-Police** React + TypeScript + Vite P
 
 ## Game API
 
-The [Chor-Police Game API](chor-police-api/README.md) contains the Express and Socket.IO lobby server and local setup instructions.
+The [Chor-Police Duo API](server/README.md) contains the current game setup, campus hub configuration, deployment variables, and verification commands.
+
+The [original Chor-Police Game API](chor-police-api/README.md) remains available for the earlier single-player-per-squad mode.
 
 

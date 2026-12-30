@@ -1,12 +1,28 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useGame } from '../context/GameContext'
 import { issueReportLabels, type IssueReport, type ReviewDecision } from '../lib/issueReports'
 import ReportPhoto from './ReportPhoto'
+import { fetchDuoPhoto } from '../lib/duoApi'
 
 function IssueReview({ report, hubName }: { report: IssueReport; hubName: string }) {
   const { reviewIssue } = useGame()
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(false)
+  const [photo, setPhoto] = useState<Blob>()
+  const [photoError, setPhotoError] = useState(false)
+  const photoUrl = report.photoUrl
+
+  useEffect(() => {
+    if (!photoUrl) return
+    const controller = new AbortController()
+    fetchDuoPhoto(photoUrl, controller.signal).then((blob) => {
+      if (!controller.signal.aborted) setPhoto(blob)
+    }).catch(() => {
+      if (!controller.signal.aborted) setPhotoError(true)
+    })
+    return () => controller.abort()
+  }, [photoUrl])
+  const evidence = report.photo ?? photo
 
   async function decide(decision: ReviewDecision) {
     setSaving(true)
@@ -28,7 +44,9 @@ function IssueReview({ report, hubName }: { report: IssueReport; hubName: string
           {issueReportLabels[report.status]}
         </span>
       </div>
-      {report.photo && <ReportPhoto photo={report.photo} alt={`Tamper evidence for ${hubName}`} />}
+      {report.reporter && <p className="muted">Reported by {report.reporter}{report.suspect && ` · Flagged squad ${report.suspect}`}</p>}
+      {evidence && <ReportPhoto photo={evidence} alt={`Tamper evidence for ${hubName}`} />}
+      {photoUrl && !evidence && <p role="status">{photoError ? 'Could not load the report photo.' : 'Loading report photo…'}</p>}
       {report.status === 'pending' && (
         <div className="report-actions">
           <button className="button primary" type="button" disabled={saving}

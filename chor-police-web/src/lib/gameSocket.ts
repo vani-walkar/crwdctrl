@@ -3,6 +3,7 @@ import { io } from 'socket.io-client'
 const { VITE_SOCKET_URL, VITE_API_URL, VITE_FIREBASE_API_KEY, VITE_FIREBASE_AUTH_DOMAIN, VITE_FIREBASE_PROJECT_ID, VITE_FIREBASE_APP_ID } = import.meta.env
 
 export const isDuoApi = Boolean(VITE_SOCKET_URL?.trim())
+export const isLocalDemo = !isDuoApi && !VITE_API_URL?.trim()
 export const gameApiUrl = (VITE_SOCKET_URL?.trim() || VITE_API_URL ||
   (import.meta.env.DEV ? 'http://127.0.0.1:3001' : window.location.origin)).replace(/\/+$/, '')
 
