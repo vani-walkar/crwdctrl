@@ -2,7 +2,7 @@ import { Types } from 'mongoose'
 import { gameConfig as rules, type HubId } from '../config/gameConfig'
 import { ScanLog } from '../models/ScanLog'
 import { TamperReport } from '../models/TamperReport'
-import { hubFor, live, requireGame, restoreUnroutedClues, routeClue, squadFor, type GameTransaction } from './gameEngine'
+import { clearHubQuorum, hubFor, live, reactivateHub, requireGame, routeClue, squadFor, type GameTransaction } from './gameEngine'
 import { MatchError } from './matches'
 
 const maxPhotoBytes = 256 * 1024
@@ -40,6 +40,8 @@ export async function reportTamper(game: GameTransaction, userId: string, hubId:
   state.reports.unshift(metadata)
   hub.status = 'offline'
   hub.isGolden = false
+  hub.activeTimers = []
+  await clearHubQuorum(game, hubId)
   for (const entry of state.squads) {
     if (entry.activeClue?.targetHubId === hubId) await routeClue(state, entry, session)
   }
@@ -48,6 +50,7 @@ export async function reportTamper(game: GameTransaction, userId: string, hubId:
 
 export async function resolveTamper(game: GameTransaction, reportId: string, status: 'approved' | 'rejected' | 'false_report') {
   const { state, session } = game
+  requireGame(live(state), 'Report review closes at full time.')
   const report = state.reports.find(({ _id }) => _id.toString() === reportId)
   if (!report) throw new MatchError(404, 'Report not found.')
   requireGame(report.status === 'pending', 'This report has already been resolved.')
@@ -59,10 +62,16 @@ export async function resolveTamper(game: GameTransaction, reportId: string, sta
   }
   report.status = status
   await TamperReport.updateOne({ _id: report._id }, { $set: { status } }, { session })
-  if (!approved) {
-    const hub = state.hubs.find(({ hubId }) => hubId === report.hubId)
-    if (hub) hub.status = 'active'
-    if (live(state)) await restoreUnroutedClues(state, session)
-  }
+  if (approved) await clearHubQuorum(game, report.hubId)
+  else await reactivateHub(game, hubFor(state, report.hubId))
   return { status, message: `Report ${approved ? 'approved' : 'dismissed'}.` }
+}
+
+export async function reopenRepairedHub(game: GameTransaction, hubId: HubId) {
+  const { state } = game
+  requireGame(state.match.status === 'lobby' || live(state), 'Hubs can only be reopened before full time.')
+  const hub = hubFor(state, hubId)
+  requireGame(hub.status === 'offline', `${hubId} is already active.`)
+  requireGame(!state.reports.some((report) => report.hubId === hubId && report.status === 'pending'), 'Review the pending report before reopening this hub.')
+  await reactivateHub(game, hub)
 }

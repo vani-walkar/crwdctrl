@@ -43,6 +43,118 @@ const scan = (socket, hubId) => ack(socket, 'scan_hub', { hubId })
 const submit = (socket, clue, answer = solveRiddle(clue.riddle)) => ack(socket, 'solve_clue', { clueId: clue.clueId, answer })
 const hubGap = (first, second) => Math.abs(Number(first[1]) - Number(second[1]))
 
+async function testTamperRegressions() {
+  const created = await rest('POST', '/api/matches', 'host')
+  assert.equal(created.status, 201)
+  const { matchId, joinCode } = created.data
+  const base = `/api/matches/${matchId}`
+  const state = async (userId = 'host') => {
+    const result = await rest('GET', `${base}/state`, userId)
+    assert.equal(result.status, 200)
+    return result.data
+  }
+  const host = async (action, body, expected = 200) => {
+    const result = await rest('POST', `${base}/host/${action}`, 'host', body)
+    assert.equal(result.status, expected, JSON.stringify(result.data))
+    return result.data
+  }
+  const hubDoc = (hubId) => ({ matchId, hubId })
+  const hubView = async (hubId) => (await state()).hubs.find((hub) => hub.hubId === hubId)
+  const tick = () => db.collection('matches').updateOne({ matchId }, { $set: { nextTickAt: new Date(0) } })
+  async function finishTimer(hubId) {
+    const result = await db.collection('hubs').updateOne({ ...hubDoc(hubId), 'activeTimers.0': { $exists: true } },
+      { $set: { 'activeTimers.0.endsAt': new Date(1) } })
+    assert.equal(result.matchedCount, 1)
+    await tick()
+  }
+  async function makeReport(socket, hubId) {
+    assert.equal((await ack(socket, 'report_issue', { hubId, photo })).status, 'pending')
+    return (await state()).reports.find((report) => report.hubId === hubId && report.status === 'pending').id
+  }
+  const resolve = (reportId, status, expected) => host(`reports/${reportId}/resolve`, { status }, expected)
+
+  await db.collection('hubs').updateMany({ matchId, hubId: { $nin: ['H1', 'H5'] } }, { $set: { status: 'offline' } })
+  for (const team of ['repair-one', 'repair-two']) {
+    for (const side of ['a', 'b']) {
+      const userId = `${team}-${side}`
+      const result = await rest('POST', `/api/matches/${joinCode}/join`, userId, { displayName: userId, squadName: team })
+      assert.equal(result.status, 200)
+    }
+  }
+  const started = await host('start')
+  const chor = started.squads.find(({ role }) => role === 'chor')
+  const police = started.squads.find(({ role }) => role === 'police')
+  const [firstChor, secondChor, firstPolice] = await Promise.all(
+    [chor.members[0], chor.members[1], police.members[0]].map(({ displayName }) => player(displayName, matchId)))
+  const chorState = async () => (await state(chor.members[0].displayName)).squad
+  async function scanChor(hubId, completed) {
+    assert.equal((await scan(firstChor, hubId)).status, 'waiting_for_teammate')
+    assert.equal((await scan(secondChor, hubId)).status, completed)
+  }
+
+  assert.equal((await scan(firstChor, 'H1')).status, 'waiting_for_teammate')
+  const initialReport = await makeReport(firstPolice, 'H1')
+  assert.deepEqual((await chorState()).pendingScans, {})
+  assert.equal((await scan(secondChor, 'H1')).status, 'waiting_for_teammate')
+  assert.equal((await state()).reports.find(({ id }) => id === initialReport).status, 'pending')
+  assert.equal((await scan(firstChor, 'H1')).status, 'hub_restored')
+  assert.equal((await state()).reports.find(({ id }) => id === initialReport).status, 'false_report')
+  console.log('PASS report verification uses two fresh scans for the current report')
+
+  await scanChor('H1', 'steal_started')
+  const [oldTimer] = (await hubView('H1')).activeTimers
+  const stealReport = await makeReport(firstPolice, 'H1')
+  assert.equal((await hubView('H1')).activeTimerCount, 0)
+  assert.match((await host('hubs/H1/reopen', undefined, 409)).error, /pending report/i)
+  await resolve(stealReport, 'approved')
+  assert.equal((await state()).hasPlayableHubPair, false)
+  // Also cover timers left behind in matches created before this fix.
+  await db.collection('hubs').updateOne(hubDoc('H1'), { $set: { activeTimers: [{ ...oldTimer, endsAt: new Date(1) }] } })
+  await tick()
+  await until(async () => (await hubView('H1')).activeTimerCount === 0, 'discarding a legacy offline timer')
+  assert.equal((await chorState()).unbankedCash, 0)
+  assert.equal((await rest('POST', `${base}/host/hubs/H1/reopen`, chor.members[0].displayName)).status, 403)
+  const reopened = await host('hubs/H1/reopen')
+  assert.equal(reopened.hasPlayableHubPair, true)
+  assert.equal(reopened.reports.find(({ id }) => id === stealReport).status, 'approved')
+  await scanChor('H1', 'steal_started')
+  await finishTimer('H1')
+  const clue = await until(async () => (await chorState()).activeClue, 'a clue after reopening')
+  assert.equal((await submit(firstChor, clue)).status, 'riddle_solved')
+  await scanChor('H5', 'deposit_started')
+  const depositReport = await makeReport(firstPolice, 'H5')
+  const offlineVault = await hubView('H5')
+  assert.equal(offlineVault.activeTimerCount, 0)
+  assert.equal(offlineVault.vaultPool, 0)
+  assert.equal((await chorState()).totalCash, 0)
+  assert.equal((await chorState()).unbankedCash, 300)
+  assert.equal((await chorState()).activeClue, null)
+  await resolve(depositReport, 'approved')
+  assert.equal((await host('hubs/H5/reopen')).hasPlayableHubPair, true)
+  const restored = (await chorState()).activeClue
+  assert.ok(restored && restored.clueId !== clue.clueId)
+  assert.equal((await submit(firstChor, restored)).status, 'riddle_solved')
+  await scanChor('H5', 'deposit_started')
+  await finishTimer('H5')
+  await until(async () => (await chorState()).totalCash === 300, 'banking after restoring the repaired hub')
+  console.log('PASS offline steals and deposits cancel, repaired hubs restore valid routes, and held cash can still be banked')
+
+  const lateReport = await makeReport(firstChor, 'H1')
+  await host('halftime')
+  await db.collection('matches').updateOne({ matchId }, {
+    $set: { phaseEndsAt: new Date(Date.now() - 1), nextTickAt: new Date(Date.now() + 60_000) },
+  })
+  assert.match((await resolve(lateReport, 'rejected', 409)).error, /full time/i)
+  await tick()
+  await until(async () => (await state()).status === 'ended', 'locked final standings')
+  await resolve(lateReport, 'approved', 409)
+  await resolve(lateReport, 'rejected', 409)
+  const ended = await state()
+  assert.equal(ended.squads.find(({ squadId }) => squadId === chor.squadId).totalCash, 300)
+  assert.equal(ended.reports.find(({ id }) => id === lateReport).status, 'pending')
+  console.log('PASS full-time review lock preserves final scores even when the deadline passes before the ticker runs')
+}
+
 async function testRiddles() {
   const { renderRiddle, riddleTemplates } = require('../dist/config/riddles.js')
   assert.ok(riddleTemplates.length >= 10)
@@ -303,6 +415,7 @@ async function test() {
   assert.equal(final.final, true)
   assert.equal((await state()).status, 'ended')
   console.log('PASS halftime reset, role swap and fresh duo quorum, Golden Surge and automatic final leaderboard')
+  await testTamperRegressions()
   await testRiddles()
 }
 

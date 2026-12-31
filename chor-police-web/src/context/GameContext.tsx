@@ -29,6 +29,7 @@ interface Room {
   half: 1 | 2
   deadline?: number
   goldenSurgeStartsAt?: number
+  hasPlayableHubPair?: boolean
   isHost: boolean
   hubs: Hub[]
   squads: Squad[]
@@ -64,6 +65,7 @@ function duoRoom(state: DuoState): Room {
     half,
     deadline: dateMs(state.phaseEndsAt),
     goldenSurgeStartsAt: state.goldenSurgeStartsAt,
+    hasPlayableHubPair: state.hasPlayableHubPair,
     isHost: state.isHost,
     hubs: state.hubs.map(({ hubId, activeTimers, raidCooldownUntil, ...hub }) => ({ ...hub, id: hubId,
       activeTimers: activeTimers.map(({ endsAt }) => Date.parse(endsAt)), raidCooldownUntil: dateMs(raidCooldownUntil),
@@ -303,6 +305,7 @@ function useLiveGame() {
     },
     swapRoles: () => { void hostAction('halftime', 'game:halftime') },
     resetCooldowns: () => { void hostAction('reset-cooldowns', 'game:reset') },
+    reopenHub: (hubId: HubId) => hostAction(`hubs/${hubId}/reopen`, ''),
     reportIssue: async (hubId: HubId, photo: Blob) => {
       if (photo.size > 256 * 1024) throw new Error('Take a smaller photo and try again.')
       const result = await request(isDuoApi ? 'report_issue' : 'issue:report', { hubId, photo: { type: photo.type, data: await readPhoto(photo) } })
@@ -390,6 +393,7 @@ function DemoGameProvider({ children }: { children: ReactNode }) {
     },
     swapRoles: changeHalf,
     resetCooldowns: () => setRoom((current) => current && { ...current, hubs: current.hubs.map((hub) => ({ ...hub, activeTimers: [] })) }),
+    reopenHub: async () => false,
     reportIssue: async (hubId, photo) => setReports((reports) => [{ id: crypto.randomUUID(), hubId, photo, status: 'pending', submittedAt: Date.now() }, ...reports]),
     reviewIssue: async (id, status) => {
       const report = issueReports.find((entry) => entry.id === id)

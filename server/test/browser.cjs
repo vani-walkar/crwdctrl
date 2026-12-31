@@ -16,6 +16,16 @@ async function scan(page, hub) {
   await button(page.locator('.simulator'), hub).click()
 }
 
+async function submitPhoto(page, hubId) {
+  const hub = page.locator(`#hub-${hubId}`)
+  await button(hub, 'Report Hub Issue').click()
+  const dialog = page.getByRole('dialog')
+  await button(dialog, 'Take photo').click()
+  await button(dialog, 'Send to host').click()
+  await visibleText(hub, 'Offline')
+  return hub
+}
+
 async function duoScan([first, second], hub, completedMessage) {
   await scan(first, hub)
   await visibleText(first, 'Waiting for your teammate to scan this hub.')
@@ -126,12 +136,7 @@ async function playMatch(browser, restartApi) {
   await liveTimer(police[0], 'Scanner frozen').waitFor()
   console.log('PASS browser steal, private riddle, hidden destination until correct answer, spaced deposit, bust and vault raid')
 
-  const reportHub = chor[0].locator('#hub-H6')
-  await button(reportHub, 'Report Hub Issue').click()
-  const dialog = chor[0].getByRole('dialog')
-  await button(dialog, 'Take photo').click()
-  await button(dialog, 'Send to host').click()
-  await visibleText(reportHub, 'Offline')
+  const reportHub = await submitPhoto(chor[0], 'H6')
   const review = host.locator('.host-report').filter({ hasText: 'H6' })
   await review.getByRole('timer', { name: 'Report verification window' }).waitFor()
   await reportHub.getByRole('timer', { name: 'Report verification window' }).waitFor()
@@ -143,6 +148,19 @@ async function playMatch(browser, restartApi) {
   await visibleText(reportHub, 'Active')
   await visibleText(chor[0].locator('.play-summary .cash'), '₹150')
   console.log('PASS browser camera capture, host photo review and rejected-report penalty')
+
+  const repairedId = ['H2', 'H3', 'H4', 'H5'].find((hub) => hub !== target && hub !== nextHub)
+  const repairedHub = await submitPhoto(chor[0], repairedId)
+  const repairReview = host.locator('.host-report').filter({ hasText: repairedId })
+  const reopen = button(host.locator(`#host-hub-${repairedId}`), 'Reopen repaired hub')
+  await visibleText(repairReview, 'Pending review')
+  assert.equal(await reopen.count(), 0)
+  await button(repairReview, 'Confirm tampering').click()
+  await reopen.click()
+  await visibleText(repairedHub, 'Active')
+  await submitPhoto(chor[0], repairedId)
+  const pendingReview = repairReview.filter({ has: host.getByText('Pending review', { exact: true }) })
+  await button(pendingReview, 'Dismiss report').waitFor()
 
   await button(host, 'Start second half').click()
   await Promise.all(players.map((page, index) => visibleText(page.locator('.play-summary'), roles[index] === 'Chor' ? 'POLICE' : 'CHOR')))
@@ -158,7 +176,9 @@ async function playMatch(browser, restartApi) {
   await police[0].getByRole('link', { name: 'View final standings' }).click()
   await heading(police[0], 'Final standings').waitFor()
   await police[0].getByText(new RegExp(`Winner.*${policeName}`)).waitFor()
-  console.log('PASS browser halftime and automatic final standings')
+  await visibleText(pendingReview, 'Review closed at full time.')
+  assert.equal(await button(pendingReview, 'Dismiss report').count(), 0)
+  console.log('PASS browser repaired-hub control, halftime, automatic final standings and full-time review lock')
 }
 
 async function main() {

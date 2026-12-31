@@ -24,6 +24,7 @@ export interface DuoState {
   phaseEndsAt?: string
   goldenSurgeStartsAt?: number
   halfDurationSec: number
+  hasPlayableHubPair?: boolean
   lobbyVersion: number
   isHost: boolean
   hubs: (Pick<Hub, 'name' | 'zone' | 'coordinates' | 'status' | 'vaultPool'> & {

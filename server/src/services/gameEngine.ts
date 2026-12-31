@@ -1,7 +1,7 @@
 import { randomInt, randomUUID } from 'node:crypto'
 import mongoose, { type ClientSession } from 'mongoose'
 import { env } from '../config/env'
-import { gameConfig as rules, hubIds, type HubId } from '../config/gameConfig'
+import { depositHubs, gameConfig as rules, hasPlayableHubPair, type HubId } from '../config/gameConfig'
 import { Hub } from '../models/Hub'
 import { Match } from '../models/Match'
 import { ScanLog } from '../models/ScanLog'
@@ -62,9 +62,14 @@ export async function changeGame(matchId: string, apply: (game: GameTransaction)
   }, { readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' } })
 }
 
-async function clearQuorumPings(matchId: string, session: ClientSession) {
-  await ScanLog.updateMany({ matchId, action: 'quorum_ping', 'meta.consumed': { $ne: true } },
+async function clearQuorumPings(matchId: string, session: ClientSession, hubId?: HubId) {
+  await ScanLog.updateMany({ matchId, ...(hubId ? { hubId } : {}), action: 'quorum_ping', 'meta.consumed': { $ne: true } },
     { $set: { 'meta.consumed': true } }, { session })
+}
+
+export async function clearHubQuorum({ state, session }: GameTransaction, hubId: HubId) {
+  await clearQuorumPings(state.match.matchId, session, hubId)
+  for (const squad of state.squads) if (squad.pendingScans) delete squad.pendingScans[hubId]
 }
 
 function clearRound(squad: GameSquad) {
@@ -105,11 +110,6 @@ function payout(state: MatchState, hub: GameHub, when: number) {
   return rules.stealBaseCash * (goldenAt(state, hub, when) ? rules.goldenMultiplier : hub.isReserve ? rules.reserveMultiplier : 1)
 }
 
-function depositHubs(hubs: GameHub[], source: HubId) {
-  const position = hubIds.indexOf(source)
-  return hubs.filter(({ status, hubId }) => status === 'active' && Math.abs(hubIds.indexOf(hubId) - position) >= rules.minimumDepositHubGap)
-}
-
 export async function routeClue(state: MatchState, squad: GameSquad, session: ClientSession) {
   // While carrying cash, the getaway hub remains the source of the steal even after the getaway window ends.
   const source = squad.getawayHubId
@@ -125,6 +125,15 @@ export async function restoreUnroutedClues(state: MatchState, session: ClientSes
   for (const squad of state.squads) {
     if (squad.unbankedCash > 0 && !squad.activeClue) await routeClue(state, squad, session)
   }
+}
+
+export async function reactivateHub(game: GameTransaction, hub: GameHub) {
+  const { state, session, now } = game
+  await clearHubQuorum(game, hub.hubId)
+  hub.status = 'active'
+  hub.activeTimers = []
+  hub.isGolden = live(state) && goldenAt(state, hub, now)
+  if (live(state)) await restoreUnroutedClues(state, session)
 }
 
 export async function upgradeLegacyClues() {
@@ -149,6 +158,10 @@ export async function upgradeLegacyClues() {
 
 async function finishTimers(state: MatchState, until: number, session: ClientSession) {
   for (const hub of state.hubs) {
+    if (hub.status === 'offline') {
+      hub.activeTimers = []
+      continue
+    }
     const completed = hub.activeTimers.filter(({ endsAt }) => +endsAt <= until)
     if (!completed.length) continue
     hub.activeTimers = hub.activeTimers.filter(({ endsAt }) => +endsAt > until)
@@ -203,8 +216,7 @@ export function startGame(state: MatchState, now: number) {
   requireGame(state.match.status === 'lobby', 'This match has already started.')
   requireGame(state.squads.length >= 2, 'At least two squads are required.')
   requireGame(state.squads.every((squad) => squad.soloOverride || squad.members.length === rules.playersPerSquad), 'Every squad needs two players or a solo override.')
-  requireGame(state.hubs.some((hub) => hub.status === 'active' && depositHubs(state.hubs, hub.hubId).length),
-    'At least two active hubs with numbers two or more apart are required.')
+  requireGame(hasPlayableHubPair(state.hubs), 'At least two active hubs with numbers two or more apart are required.')
   const unassigned = [...state.squads]
   const chorCount = Math.min(unassigned.length - 1, Math.round(unassigned.length * rules.chorRatio))
   for (let i = 0; i < chorCount; i += 1) unassigned.splice(randomInt(unassigned.length), 1)[0].role = 'chor'
@@ -229,12 +241,13 @@ export async function logScan(game: GameTransaction, hub: GameHub, squad: GameSq
     userId, role: squad.role, createdAt: new Date(game.now), action, meta }).save({ session: game.session })
 }
 
-export async function checkDuoQuorum(game: GameTransaction, hub: GameHub, squad: GameSquad, userId: string) {
+export async function checkDuoQuorum(game: GameTransaction, hub: GameHub, squad: GameSquad, userId: string, reportId?: string) {
   const pending = { matchId: game.state.match.matchId, squadId: squad.squadId, action: 'quorum_ping' as const, 'meta.consumed': { $ne: true } }
   if (!squad.soloOverride && !env.DEV_SKIP_QUORUM) {
-    await logScan(game, hub, squad, userId, 'quorum_ping')
+    await logScan(game, hub, squad, userId, 'quorum_ping', reportId ? { reportId } : undefined)
     const distinct = await ScanLog.distinct('userId', {
       ...pending, hubId: hub.hubId, createdAt: { $gt: new Date(game.now - rules.quorumWindowMs) },
+      'meta.reportId': reportId ?? { $exists: false },
       userId: { $in: squad.members.map((member) => member.userId) },
     }).session(game.session)
     if (distinct.length < rules.minQuorumScans) {
@@ -341,7 +354,7 @@ async function challengeOfflineReport(game: GameTransaction, hub: GameHub, squad
   const report = game.state.reports.find((entry) => entry.hubId === hub.hubId && entry.status === 'pending' &&
     entry.reportedBySquadId !== squad.squadId && game.now - +entry.createdAt < rules.tamperLookbackMs)
   requireGame(report, `${hub.hubId} is offline.`)
-  if (!await checkDuoQuorum(game, hub, squad, userId)) return waitingForTeammate
+  if (!await checkDuoQuorum(game, hub, squad, userId, report._id.toString())) return waitingForTeammate
   const { resolveTamper } = await import('./tamper.js')
   await resolveTamper(game, report._id.toString(), 'false_report')
   return { status: 'hub_restored', message: `${hub.hubId} was verified and reopened. Scan again to play.` }

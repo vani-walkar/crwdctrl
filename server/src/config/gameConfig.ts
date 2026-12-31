@@ -25,3 +25,14 @@ export const gameConfig = {
   approvedTamperPenaltyRatio: 0.5,
   falseReportPenaltyRatio: 0.25,
 } as const
+
+type HubAvailability = { hubId: HubId; status: 'active' | 'offline' }
+
+export function depositHubs<T extends HubAvailability>(hubs: T[], source: HubId) {
+  const position = hubIds.indexOf(source)
+  return hubs.filter(({ status, hubId }) => status === 'active' && Math.abs(hubIds.indexOf(hubId) - position) >= gameConfig.minimumDepositHubGap)
+}
+
+export function hasPlayableHubPair(hubs: HubAvailability[]) {
+  return hubs.some((hub) => hub.status === 'active' && depositHubs(hubs, hub.hubId).length > 0)
+}

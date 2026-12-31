@@ -5,10 +5,10 @@ import ReportPhoto from './ReportPhoto'
 import { fetchDuoPhoto } from '../lib/duoApi'
 import { CountdownList } from './MatchTimers'
 
-function IssueReview({ report, hubName, now }: { report: IssueReport; hubName: string; now: number }) {
+function IssueReview({ report, hubName, now, reviewClosed }: { report: IssueReport; hubName: string; now: number; reviewClosed: boolean }) {
   const { reviewIssue } = useGame()
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState(false)
+  const [error, setError] = useState('')
   const [photo, setPhoto] = useState<Blob>()
   const [photoError, setPhotoError] = useState(false)
   const photoUrl = report.photoUrl
@@ -27,11 +27,11 @@ function IssueReview({ report, hubName, now }: { report: IssueReport; hubName: s
 
   async function decide(decision: ReviewDecision) {
     setSaving(true)
-    setError(false)
+    setError('')
     try {
       await reviewIssue(report.id, decision)
-    } catch {
-      setError(true)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not save the decision. Please try again.')
     } finally {
       setSaving(false)
     }
@@ -49,21 +49,22 @@ function IssueReview({ report, hubName, now }: { report: IssueReport; hubName: s
       <CountdownList now={now} entries={[{ label: 'Report verification window', endsAt: report.verificationEndsAt }]} />
       {evidence && <ReportPhoto photo={evidence} alt={`Tamper evidence for ${hubName}`} />}
       {photoUrl && !evidence && <p role="status">{photoError ? 'Could not load the report photo.' : 'Loading report photo…'}</p>}
-      {report.status === 'pending' && (
+      {report.status === 'pending' && (reviewClosed ? <p className="muted">Review closed at full time.</p> : (
         <div className="report-actions">
           <button className="button primary" type="button" disabled={saving}
             onClick={() => void decide('confirmed')}>Confirm tampering</button>
           <button className="button secondary" type="button" disabled={saving}
             onClick={() => void decide('dismissed')}>Dismiss report</button>
         </div>
-      )}
-      {error && <p className="notice" role="alert">Could not save the decision. Please try again.</p>}
+      ))}
+      {error && <p className="notice" role="alert">{error}</p>}
     </li>
   )
 }
 
 export default function HostIssueReports({ now }: { now: number }) {
-  const { hubs, issueReports } = useGame()
+  const { hubs, issueReports, isDuoApi, room } = useGame()
+  const reviewClosed = isDuoApi && room?.status === 'finished'
 
   return (
     <section className="card report-body">
@@ -72,7 +73,7 @@ export default function HostIssueReports({ now }: { now: number }) {
       {issueReports.length > 0 && (
         <ul className="host-reports">
           {issueReports.map((report) => (
-            <IssueReview key={report.id} report={report} now={now}
+            <IssueReview key={report.id} report={report} now={now} reviewClosed={reviewClosed}
               hubName={hubs.find((hub) => hub.id === report.hubId)?.name ?? 'Campus hub'} />
           ))}
         </ul>

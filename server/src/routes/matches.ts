@@ -3,7 +3,8 @@ import { z } from 'zod'
 import { verifyAuth } from '../middleware/verifyAuth'
 import { createMatch, joinMatch, loadMatchState, MatchError, viewFor } from '../services/matches'
 import { beginSecondHalf, changeGame, live, requireGame, resetCooldowns, startGame, type GameTransaction } from '../services/gameEngine'
-import { resolveTamper } from '../services/tamper'
+import { reopenRepairedHub, resolveTamper } from '../services/tamper'
+import { hubIds } from '../config/gameConfig'
 import { Match } from '../models/Match'
 import { TamperReport } from '../models/TamperReport'
 
@@ -76,6 +77,11 @@ export function matchesRouter(publish: (state: Awaited<ReturnType<typeof loadMat
   hostAction('reset-cooldowns', ({ state }) => {
     requireGame(live(state), 'The match is not in play.')
     resetCooldowns(state)
+  })
+  hostAction('hubs/:hubId/reopen', (game, { hubId }) => {
+    const hub = z.enum(hubIds).safeParse(hubId)
+    if (!hub.success) throw new MatchError(400, 'Invalid hub.')
+    return reopenRepairedHub(game, hub.data)
   })
   hostAction('squads/:squadId/solo-override', ({ state }, { squadId }, body) => {
     const input = z.strictObject({ enabled: z.boolean() }).safeParse(body)

@@ -2,7 +2,7 @@ import { randomInt, randomUUID } from 'node:crypto'
 import mongoose from 'mongoose'
 import type { ClientSession } from 'mongoose'
 import { campusHubs } from '../config/campus'
-import { gameConfig } from '../config/gameConfig'
+import { gameConfig, hasPlayableHubPair } from '../config/gameConfig'
 import { Hub } from '../models/Hub'
 import { Match } from '../models/Match'
 import { Squad } from '../models/Squad'
@@ -119,6 +119,7 @@ export function viewFor({ match, hubs, squads, reports }: MatchState, userId: st
     startedAt: match.startedAt,
     phaseEndsAt: match.phaseEndsAt,
     halfDurationSec: match.halfDurationSec,
+    hasPlayableHubPair: hasPlayableHubPair(hubs),
     goldenSurgeStartsAt: match.phaseEndsAt && (match.status === 'half1' || match.status === 'half2') &&
       hubs.some((hub) => hub.status === 'active' && match.goldenHubIds.includes(hub.hubId))
       ? +match.phaseEndsAt - gameConfig.goldenSurgeDurationMs : undefined,
@@ -126,7 +127,7 @@ export function viewFor({ match, hubs, squads, reports }: MatchState, userId: st
     isHost,
     reports: reports.map((report) => ({
       id: report._id.toString(), hubId: report.hubId, status: report.status, createdAt: report.createdAt,
-      verificationEndsAt: report.status === 'pending' ? +report.createdAt + gameConfig.tamperLookbackMs : undefined,
+      verificationEndsAt: report.status === 'pending' && match.status !== 'ended' ? +report.createdAt + gameConfig.tamperLookbackMs : undefined,
       ...(isHost ? {
         photoUrl: report.photoUrl,
         reporter: squads.find((entry) => entry.squadId === report.reportedBySquadId)?.name,

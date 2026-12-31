@@ -11,17 +11,25 @@ import { isLocalDemo } from '../lib/gameSocket'
 const CampusMap = lazy(() => import('../components/CampusMap'))
 
 export default function HostPage() {
-  const { room, hubs, ready, message, createRoom, startRoom, resetCooldowns, swapRoles, setSoloOverride, isDuoApi, serverTimeOffset } = useGame()
+  const { room, hubs, ready, message, issueReports, createRoom, startRoom, resetCooldowns, reopenHub, swapRoles, setSoloOverride, isDuoApi, serverTimeOffset } = useGame()
   const [creating, setCreating] = useState(false)
+  const [reopeningHub, setReopeningHub] = useState<HubId>()
   const now = useClock() + serverTimeOffset
   const selectHub = useCallback((id: HubId) => document.getElementById(`host-hub-${id}`)?.scrollIntoView({ block: 'nearest' }), [])
   const total = hubs.reduce((sum, hub) => sum + hub.vaultPool, 0)
-  const canStart = Boolean(room && room.squads.length >= 2 && (!isDuoApi || room.squads.every((squad) => squad.memberCount === 2 || squad.soloOverride)))
+  const noPlayablePair = isDuoApi && room?.hasPlayableHubPair === false
+  const canStart = Boolean(room && !noPlayablePair && room.squads.length >= 2 && (!isDuoApi || room.squads.every((squad) => squad.memberCount === 2 || squad.soloOverride)))
   const nameBySquad = new Map(room?.squads.flatMap(({ squadId, name }) => squadId ? [[squadId, name] as const] : []))
+  const pendingHubs = new Set(issueReports.filter(({ status }) => status === 'pending').map(({ hubId }) => hubId))
 
   async function create() {
     setCreating(true)
     try { await createRoom() } finally { setCreating(false) }
+  }
+
+  async function reopen(id: HubId) {
+    setReopeningHub(id)
+    try { await reopenHub(id) } finally { setReopeningHub(undefined) }
   }
 
   return (
@@ -90,6 +98,9 @@ export default function HostPage() {
           )}
           <section className="card">
             <div className="section-heading"><h2>Campus hubs</h2><span className="pill heat">{money.format(total)} in vaults</span></div>
+            {noPlayablePair && room.status !== 'finished' && <p className="notice" role="status">
+              No steal and deposit route is available. Reopen a repaired hub to restore an active pair at least two hub numbers apart.
+            </p>}
             <ul className="host-hubs">
               {hubs.map((hub) => (
                 <li key={hub.id} id={`host-hub-${hub.id}`}>
@@ -97,6 +108,10 @@ export default function HostPage() {
                   {hub.zone && <p className="muted">{hub.zone}</p>}
                   <HubBadges hub={hub} now={now} />
                   <CountdownList entries={actionCountdowns(hub, nameBySquad)} now={now} />
+                  {isDuoApi && room.status !== 'finished' && hub.status === 'offline' && !pendingHubs.has(hub.id) && (
+                    <button className="button secondary" type="button" disabled={!ready || reopeningHub !== undefined}
+                      onClick={() => void reopen(hub.id)}>{reopeningHub === hub.id ? 'Reopening…' : 'Reopen repaired hub'}</button>
+                  )}
                 </li>
               ))}
             </ul>
