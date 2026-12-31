@@ -150,6 +150,12 @@ h3 { font-size: 1rem; }
 .play-summary { display: flex; align-items: center; justify-content: space-between; }
 .play-summary .cash { font-size: 1.85rem; letter-spacing: -.045em; }
 .clue { display: flex; align-items: center; gap: 7px; padding: 11px 12px; border-radius: 10px; color: var(--status-ink); background: var(--active-bg); }
+.clue svg { flex-shrink: 0; }
+.deposit-riddle { margin: 4px 0 0; }
+.match-timers { display: grid; gap: 6px; margin: 8px 0; }
+.match-timers > div { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.match-timers dt { color: var(--muted); }
+.match-timers dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .map-card { padding: 0; overflow: hidden; }
 .map-heading { padding: 11px 13px; }
 .gps { min-height: 30px; }

@@ -1,12 +1,12 @@
 import { randomInt, randomUUID } from 'node:crypto'
 import mongoose, { type ClientSession } from 'mongoose'
 import { env } from '../config/env'
-import { gameConfig as rules, type HubId } from '../config/gameConfig'
+import { gameConfig as rules, hubIds, type HubId } from '../config/gameConfig'
 import { Hub } from '../models/Hub'
 import { Match } from '../models/Match'
 import { ScanLog } from '../models/ScanLog'
 import { Squad } from '../models/Squad'
-import { createClue, verifyCluePin } from './clues'
+import { createClue, verifyClueAnswer } from './clues'
 import { MatchError, readMatchState, requireDatabase, type MatchState } from './matches'
 
 export type GameUpdate = { state: MatchState; message?: string; status?: string; expiresInMs?: number }
@@ -45,7 +45,7 @@ export async function changeGame(matchId: string, apply: (game: GameTransaction)
     const previousSquads = state.squads.map((squad) => JSON.stringify(squad))
     const now = Date.now()
     const oldPhase = state.match.status
-    advanceGame(state, now)
+    await advanceGame(state, now, session)
     const phaseBeforeAction = state.match.status
     if (oldPhase !== phaseBeforeAction) await clearQuorumPings(matchId, session)
     const result = await apply({ state, session, now })
@@ -74,6 +74,7 @@ function clearRound(squad: GameSquad) {
   squad.getawayHubId = undefined
   squad.freezeUntil = undefined
   squad.hubCooldowns = {}
+  squad.pendingScans = {}
   squad.recentBusts = {}
 }
 
@@ -104,19 +105,49 @@ function payout(state: MatchState, hub: GameHub, when: number) {
   return rules.stealBaseCash * (goldenAt(state, hub, when) ? rules.goldenMultiplier : hub.isReserve ? rules.reserveMultiplier : 1)
 }
 
-export function routeClue(state: MatchState, squad: GameSquad, excludedHubId?: string) {
-  const active = state.hubs.filter((hub) => hub.status === 'active' && hub.hubId !== excludedHubId)
-  const target = active[randomInt(active.length || 1)]
-  squad.activeClue = target ? createClue(target.hubId, target.name, new Date(phaseEnd(state))) : null
+function depositHubs(hubs: GameHub[], source: HubId) {
+  const position = hubIds.indexOf(source)
+  return hubs.filter(({ status, hubId }) => status === 'active' && Math.abs(hubIds.indexOf(hubId) - position) >= rules.minimumDepositHubGap)
 }
 
-export function restoreUnroutedClues(state: MatchState) {
-  for (const squad of state.squads) {
-    if (squad.unbankedCash > 0 && !squad.activeClue) routeClue(state, squad, squad.getawayHubId ?? undefined)
+export async function routeClue(state: MatchState, squad: GameSquad, session: ClientSession) {
+  // While carrying cash, the getaway hub remains the source of the steal even after the getaway window ends.
+  const source = squad.getawayHubId
+  const eligible = source ? depositHubs(state.hubs, source) : []
+  squad.activeClue = null
+  if (source && eligible.length) {
+    const target = eligible[randomInt(eligible.length)]
+    squad.activeClue = await createClue(source, target.hubId, target.name, new Date(phaseEnd(state)), session)
   }
 }
 
-function finishTimers(state: MatchState, until: number) {
+export async function restoreUnroutedClues(state: MatchState, session: ClientSession) {
+  for (const squad of state.squads) {
+    if (squad.unbankedCash > 0 && !squad.activeClue) await routeClue(state, squad, session)
+  }
+}
+
+export async function upgradeLegacyClues() {
+  const matchIds = await Squad.distinct('matchId', { 'activeClue.targetHubId': { $exists: true }, 'activeClue.clueId': { $exists: false } })
+  const liveMatches = await Match.distinct('matchId', { matchId: { $in: matchIds }, status: { $in: ['half1', 'halftime', 'half2'] } })
+  for (const matchId of liveMatches) {
+    await changeGame(matchId, async ({ state, session }) => {
+      if (!live(state)) return
+      for (const squad of state.squads) {
+        const clue = squad.activeClue
+        if (!clue || clue.clueId) continue
+        if (!squad.getawayHubId) {
+          const steal = await ScanLog.findOne({ matchId, squadId: squad.squadId, action: 'steal_start' })
+            .sort({ createdAt: -1 }).session(session).lean()
+          squad.getawayHubId = steal?.hubId
+        }
+        await routeClue(state, squad, session)
+      }
+    })
+  }
+}
+
+async function finishTimers(state: MatchState, until: number, session: ClientSession) {
   for (const hub of state.hubs) {
     const completed = hub.activeTimers.filter(({ endsAt }) => +endsAt <= until)
     if (!completed.length) continue
@@ -130,7 +161,7 @@ function finishTimers(state: MatchState, until: number) {
       squad.hubCooldowns = { ...squad.hubCooldowns, [hub.hubId]: end + rules.hubCooldownMs }
       if (timer.kind === 'steal') {
         squad.unbankedCash += payout(state, hub, end)
-        routeClue(state, squad, hub.hubId)
+        await routeClue(state, squad, session)
       } else {
         hub.vaultPool += squad.unbankedCash
         squad.totalCash += squad.unbankedCash
@@ -142,11 +173,11 @@ function finishTimers(state: MatchState, until: number) {
   }
 }
 
-function advanceGame(state: MatchState, now: number) {
+async function advanceGame(state: MatchState, now: number, session: ClientSession) {
   if (state.match.status === 'halftime') beginSecondHalf(state, +(state.match.phaseEndsAt ?? new Date(now)))
   while (live(state)) {
     const end = phaseEnd(state)
-    finishTimers(state, Math.min(now, end))
+    await finishTimers(state, Math.min(now, end), session)
     if (now < end) {
       for (const hub of state.hubs) hub.isGolden = hub.status === 'active' && goldenAt(state, hub, now)
       return
@@ -172,7 +203,8 @@ export function startGame(state: MatchState, now: number) {
   requireGame(state.match.status === 'lobby', 'This match has already started.')
   requireGame(state.squads.length >= 2, 'At least two squads are required.')
   requireGame(state.squads.every((squad) => squad.soloOverride || squad.members.length === rules.playersPerSquad), 'Every squad needs two players or a solo override.')
-  requireGame(state.hubs.filter((hub) => hub.status === 'active').length >= 2, 'At least two active hubs are required.')
+  requireGame(state.hubs.some((hub) => hub.status === 'active' && depositHubs(state.hubs, hub.hubId).length),
+    'At least two active hubs with numbers two or more apart are required.')
   const unassigned = [...state.squads]
   const chorCount = Math.min(unassigned.length - 1, Math.round(unassigned.length * rules.chorRatio))
   for (let i = 0; i < chorCount; i += 1) unassigned.splice(randomInt(unassigned.length), 1)[0].role = 'chor'
@@ -205,28 +237,45 @@ export async function checkDuoQuorum(game: GameTransaction, hub: GameHub, squad:
       ...pending, hubId: hub.hubId, createdAt: { $gt: new Date(game.now - rules.quorumWindowMs) },
       userId: { $in: squad.members.map((member) => member.userId) },
     }).session(game.session)
-    if (distinct.length < rules.minQuorumScans) return false
+    if (distinct.length < rules.minQuorumScans) {
+      const pendingScans = Object.fromEntries(Object.entries(squad.pendingScans ?? {}).filter(([, expiry]) => expiry > game.now))
+      squad.pendingScans = { ...pendingScans, [hub.hubId]: game.now + rules.quorumWindowMs }
+      return false
+    }
   }
   await ScanLog.updateMany(pending, { $set: { 'meta.consumed': true } }, { session: game.session })
+  squad.pendingScans = {}
   return true
 }
 
 export const waitingForTeammate = { status: 'waiting_for_teammate', expiresInMs: rules.quorumWindowMs, message: 'Waiting for your teammate to scan this hub.' }
 
-function checkChorAction(game: GameTransaction, hub: GameHub, squad: GameSquad, pin?: string) {
+export function solveDepositRiddle(game: GameTransaction, userId: string, clueId: string, answer: string) {
+  requireGame(live(game.state), 'The match is not in play.')
+  const squad = squadFor(game.state, userId)
+  const clue = squad.activeClue
+  requireGame(squad.role === 'chor' && squad.unbankedCash > 0 && clue?.clueId === clueId, 'This deposit riddle is no longer active.')
+  requireGame(game.now < +clue.pinExpiresAt, 'This deposit riddle has expired.')
+  requireGame(verifyClueAnswer(clue, answer), 'That answer is incorrect. Try again.')
+  clue.solvedAt ??= new Date(game.now)
+  return { status: 'riddle_solved', message: 'Correct. Your deposit hub is revealed.' }
+}
+
+function checkChorAction(game: GameTransaction, hub: GameHub, squad: GameSquad) {
   requireGame(!game.state.hubs.some((entry) => entry.activeTimers.some((timer) => timer.squadId === squad.squadId)), 'Your squad already has an active timer.')
   if (squad.unbankedCash === 0) {
     requireGame(game.now >= (squad.hubCooldowns?.[hub.hubId] ?? 0), 'Your squad is on cooldown at this hub.')
-    requireGame(game.state.hubs.some((entry) => entry.hubId !== hub.hubId && entry.status === 'active'), 'No other active hub can receive a deposit.')
+    requireGame(depositHubs(game.state.hubs, hub.hubId).length, 'No active deposit hub is at least two hub numbers away.')
   } else {
     const clue = squad.activeClue
-    requireGame(clue?.targetHubId === hub.hubId, 'Scan the deposit hub from your clue.')
-    requireGame(game.now < +clue.pinExpiresAt && verifyCluePin(clue, pin), 'Enter the correct four-digit deposit PIN.')
+    requireGame(clue, 'No eligible deposit hub is available yet.')
+    requireGame(clue.solvedAt && game.now < +clue.pinExpiresAt, 'Solve the riddle to reveal the deposit hub first.')
+    requireGame(clue.targetHubId === hub.hubId, 'Scan the revealed deposit hub.')
   }
 }
 
-async function handleChorScan(game: GameTransaction, hub: GameHub, squad: GameSquad, userId: string, pin?: string) {
-  checkChorAction(game, hub, squad, pin)
+async function handleChorScan(game: GameTransaction, hub: GameHub, squad: GameSquad, userId: string) {
+  checkChorAction(game, hub, squad)
   if (!await checkDuoQuorum(game, hub, squad, userId)) return waitingForTeammate
   const kind = squad.unbankedCash === 0 ? 'steal' : 'deposit'
   const endsAt = new Date(game.now + (kind === 'steal' ? rules.stealDurationMs : rules.depositDurationMs))
@@ -275,7 +324,7 @@ async function handlePoliceScan(game: GameTransaction, hub: GameHub, police: Gam
   return { status: 'freeze', message: 'False scan. Your squad is frozen for 45 seconds.' }
 }
 
-export async function scanHub(game: GameTransaction, userId: string, hubId: HubId, pin?: string) {
+export async function scanHub(game: GameTransaction, userId: string, hubId: HubId) {
   const { state, now } = game
   requireGame(live(state), 'The match is not in play.')
   const squad = squadFor(state, userId)
@@ -283,7 +332,7 @@ export async function scanHub(game: GameTransaction, userId: string, hubId: HubI
   requireGame(squad.role, 'Your squad has no assigned role.')
   requireGame(now >= +(squad.freezeUntil ?? 0), 'Your squad is frozen.')
   if (hub.status === 'offline') return challengeOfflineReport(game, hub, squad, userId)
-  const result = squad.role === 'chor' ? await handleChorScan(game, hub, squad, userId, pin) : await handlePoliceScan(game, hub, squad, userId)
+  const result = squad.role === 'chor' ? await handleChorScan(game, hub, squad, userId) : await handlePoliceScan(game, hub, squad, userId)
   if (result.status !== 'waiting_for_teammate') hub.lastScan = { squadId: squad.squadId, at: new Date(now) }
   return result
 }

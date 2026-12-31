@@ -11,6 +11,7 @@ export const gameConfig = {
   reserveMultiplier: 1.5,
   goldenMultiplier: 2,
   depositDurationMs: 20_000,
+  minimumDepositHubGap: 2,
   getawayWindowMs: 10_000,
   hubCooldownMs: 4 * 60_000,
   duplicateBustCooldownMs: 8 * 60_000,

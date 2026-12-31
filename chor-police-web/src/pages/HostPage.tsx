@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom'
 import { useGame } from '../context/GameContext'
 import { money, remainingTime, type HubId } from '../lib/gameRules'
 import { HubBadges, useClock } from '../components/HubBadges'
+import { actionCountdowns, CountdownList, squadCountdowns, surgeCountdown } from '../components/MatchTimers'
 import HostIssueReports from '../components/HostIssueReports'
 import { isLocalDemo } from '../lib/gameSocket'
 
@@ -16,6 +17,7 @@ export default function HostPage() {
   const selectHub = useCallback((id: HubId) => document.getElementById(`host-hub-${id}`)?.scrollIntoView({ block: 'nearest' }), [])
   const total = hubs.reduce((sum, hub) => sum + hub.vaultPool, 0)
   const canStart = Boolean(room && room.squads.length >= 2 && (!isDuoApi || room.squads.every((squad) => squad.memberCount === 2 || squad.soloOverride)))
+  const nameBySquad = new Map(room?.squads.flatMap(({ squadId, name }) => squadId ? [[squadId, name] as const] : []))
 
   async function create() {
     setCreating(true)
@@ -32,14 +34,18 @@ export default function HostPage() {
           <>
             <h2>Room {room.code}</h2>
             <p>{isLocalDemo ? 'Local demo with simulated squads.' : 'Share this join code with your squads.'}</p>
-            <ul>{room.squads.map(({ squadId, name, memberCount, members, soloOverride }) => (
+            <ul>{room.squads.map((squad) => {
+              const { squadId, name, memberCount, members, soloOverride } = squad
+              return (
               <li key={name}>
                 {name}{isDuoApi && ` · ${memberCount}/2 players${members?.length ? ` · ${members.map(({ displayName }) => displayName).join(', ')}` : ''}`}
                 {isDuoApi && squadId && room.status !== 'finished' && <button className="text-button" type="button"
                   aria-label={`Solo override for ${name}`} aria-pressed={Boolean(soloOverride)} disabled={!ready}
                   onClick={() => void setSoloOverride(squadId, !soloOverride)}>{soloOverride ? 'Solo override on' : 'Enable solo override'}</button>}
+                {room.status === 'started' && <CountdownList entries={squadCountdowns(squad)} now={now} />}
               </li>
-            ))}</ul>
+              )
+            })}</ul>
             {room.status === 'lobby' && (
               <>
                 <p id="start-requirement" role="status">
@@ -63,6 +69,7 @@ export default function HostPage() {
             {room.status === 'started' && (
               <>
                 <p>Half {room.half} of 2 · {remainingTime(room.deadline, now)} left</p>
+                <CountdownList entries={[surgeCountdown(room.goldenSurgeStartsAt, room.deadline, now)]} now={now} />
                 <div className="host-actions">
                   <button className="button secondary" onClick={resetCooldowns} disabled={!ready}><RotateCcw size={17} /> Reset cooldowns</button>
                   <button className="button primary" onClick={swapRoles} disabled={!ready || room.half === 2}><ArrowLeftRight size={17} /> Start second half</button>
@@ -75,7 +82,7 @@ export default function HostPage() {
       </section>
       {room?.isHost && (
         <>
-          <HostIssueReports />
+          <HostIssueReports now={now} />
           {isDuoApi && hubs.some(({ coordinates }) => coordinates) && (
             <Suspense fallback={<p role="status">Loading campus map…</p>}>
               <CampusMap hubs={hubs} onSelectHub={selectHub} configuredOnly />
@@ -89,6 +96,7 @@ export default function HostPage() {
                   <div className="section-heading"><strong>{hub.id} · {hub.name}</strong><strong>{money.format(hub.vaultPool)}</strong></div>
                   {hub.zone && <p className="muted">{hub.zone}</p>}
                   <HubBadges hub={hub} now={now} />
+                  <CountdownList entries={actionCountdowns(hub, nameBySquad)} now={now} />
                 </li>
               ))}
             </ul>

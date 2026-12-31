@@ -11,6 +11,9 @@ const member = new Schema({
 const clue = new Schema({
   targetHubId: { type: String, enum: hubIds, required: true },
   clueText: { type: String, required: true },
+  clueId: String,
+  riddle: String,
+  solvedAt: Date,
   pinHash: { type: String, required: true },
   pinNonce: String,
   pinExpiresAt: { type: Date, required: true },
@@ -40,6 +43,7 @@ const schema = new Schema({
   getawayHubId: { type: String, enum: hubIds },
   freezeUntil: Date,
   hubCooldowns: { type: Map, of: Number, default: () => ({}) },
+  pendingScans: { type: Map, of: Number, default: () => ({}) },
   recentBusts: { type: Map, of: Number, default: () => ({}) },
   stats: {
     steals: { type: Number, default: 0, min: 0 },

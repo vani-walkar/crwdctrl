@@ -10,7 +10,7 @@ Build the authoritative backend for **Chor-Police (Duo Edition)** in a `/server`
   - `chorRatio: 0.6` (60% Chor squads / 40% Police squads; roles swap at halftime)
 - **Timers & Cooldowns:**
   - `stealDurationMs: 15_000` (base `₹300`, `1.5×` Reserve, `2×` Golden Surge)
-  - `depositDurationMs: 20_000` (4-digit PIN required, locked to `activeClue.targetHubId`)
+  - `depositDurationMs: 20_000` (submit the numeric riddle answer to reveal the hub, then scan as a duo)
   - `getawayWindowMs: 10_000` (after either steal or deposit completes)
   - `hubCooldownMs: 4 * 60_000` (personal Chor hub cooldown)
   - `duplicateBustCooldownMs: 8 * 60_000` (per `(policeSquadId, chorSquadId)` pair)
@@ -70,7 +70,7 @@ Build the authoritative backend for **Chor-Police (Duo Edition)** in a `/server`
    - Reject if `hub.status === 'offline'`, match is not in `half1`/`half2`, `now < squad.freezeUntil`, or squad already has an active timer.
    - Run Duo Quorum check.
    - **If `unbankedCash === 0` (Steal Mode):** Verify `now >= hubCooldowns.get(hubId)`; push a `steal` timer (`endsAt = now + 15_000`) into `hub.activeTimers`.
-   - **If `unbankedCash > 0` (Deposit Mode):** Require `hubId === activeClue.targetHubId`; verify `enteredPin` against `activeClue.pinHash`; push a `deposit` timer (`endsAt = now + 20_000`) into `hub.activeTimers`.
+   - **If `unbankedCash > 0` (Deposit Mode):** Require a solved clue and `hubId === activeClue.targetHubId`. Push a `deposit` timer (`endsAt = now + 20_000`) into `hub.activeTimers` after both scans qualify.
    - Update `hub.lastScan` and write `ScanLog`.
 3. **`handlePoliceScan({ matchId, hubId, squadId, userId })` (Strict Atomic Priority):**
    - Reject if `hub.status === 'offline'` or `now < squad.freezeUntil`.
@@ -81,7 +81,7 @@ Build the authoritative backend for **Chor-Police (Duo Edition)** in a `/server`
    - **Priority 3 — False-Scan Freeze:** Else set `squad.freezeUntil = now + 45_000`.
 4. **Authoritative Tick Worker (`server/src/services/matchTicker.ts`):**
    - Poll active matches every `250ms–500ms` (using DB-stored `endsAt` so server restarts never break timers):
-     - **Completed `steal`:** Compute payout (`₹300` * Reserve `1.5` or Golden `2`), credit `unbankedCash`, set 4-min cooldown on `hubId`, generate a fresh clue + 4-digit PIN (hashed in DB) pointing to a *different* active hub, set `getawayUntil = now + 10_000`, and emit `private_clue` **only** to that Chor squad's Socket.io room.
+     - **Completed `steal`:** Compute payout (`₹300` * Reserve `1.5` or Golden `2`), credit `unbankedCash`, and set 4-min cooldown on `hubId`. Choose an active deposit hub at random whose number differs from the steal hub by at least two. Deal from the steal hub's shuffled riddle set and emit `private_clue` **only** to that Chor squad. Keep the answer hash on the server and reveal the destination after one teammate solves the riddle. Set `getawayUntil = now + 10_000`.
      - **Completed `deposit`:** Move `unbankedCash` into `totalCash`, increment `hub.vaultPool`, award `+1 Steal`, clear `activeClue`, set 4-min cooldown, set `getawayUntil = now + 10_000`.
      - **Golden Surge & Phase Transitions:** Activate `2×` Golden hubs in the final 10 minutes of each half; at `35:00` expire `unbankedCash`, swap `chor` ↔ `police`, reset cooldowns/freezes; at `70:00` end match and emit final leaderboard.
 5. **`handleTamperReport({ matchId, hubId, squadId, photoUrl })`:**
@@ -100,7 +100,7 @@ Build the authoritative backend for **Chor-Police (Duo Edition)** in a `/server`
   - `POST /api/matches/:matchId/host/start` | `/halftime` | `/reset-cooldowns` | `/squads/:squadId/solo-override` | `/reports/:reportId/resolve`
 - **Socket.io (`server/src/socket/index.ts`):**
   - On connect: emit `server_time` (`{ now: Date.now() }`) for client clock-offset calculation.
-  - Client → Server (with ack callbacks): `join_match`, `scan_hub`, `report_issue`.
+  - Client → Server (with ack callbacks): `join_match`, `scan_hub`, `solve_clue`, `report_issue`.
   - Server → Client: `match_state`, `hub_updated`, `squad_updated`, `private_clue` (squad room only), `leaderboard_updated`, `notification`.
 
 ---

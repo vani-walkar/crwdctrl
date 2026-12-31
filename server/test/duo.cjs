@@ -2,6 +2,7 @@ const assert = require('node:assert/strict')
 const { once } = require('node:events')
 const { io } = require('../../chor-police-web/node_modules/socket.io-client')
 const { fixture, until } = require('./fixture.cjs')
+const { solveRiddle } = require('./solve-riddle.cjs')
 
 const hubs = Array.from({ length: 6 }, (_, index) => ({
   hubId: `H${index + 1}`, name: `Fixture ${index + 1}`, zone: 'Test campus', golden: index === 5, isReserve: index === 1,
@@ -38,7 +39,80 @@ async function player(userId, matchId) {
   return socket
 }
 const ack = (socket, event, payload) => socket.timeout(7_000).emitWithAck(event, payload)
-const scan = (socket, hubId, enteredPin) => ack(socket, 'scan_hub', { hubId, enteredPin })
+const scan = (socket, hubId) => ack(socket, 'scan_hub', { hubId })
+const submit = (socket, clue, answer = solveRiddle(clue.riddle)) => ack(socket, 'solve_clue', { clueId: clue.clueId, answer })
+const hubGap = (first, second) => Math.abs(Number(first[1]) - Number(second[1]))
+
+async function testRiddles() {
+  const { renderRiddle, riddleTemplates } = require('../dist/config/riddles.js')
+  assert.ok(riddleTemplates.length >= 10)
+  const bank = new Set()
+  for (const { hubId } of hubs) {
+    for (let round = 0; round < 3; round++) {
+      for (const index of riddleTemplates.keys()) {
+        const { question, answer } = renderRiddle(hubId, index, round)
+        assert.equal(solveRiddle(question), answer)
+        assert.ok(!bank.has(question), `Repeated question for ${hubId}`)
+        bank.add(question)
+      }
+    }
+  }
+
+  const userId = 'riddle-player'
+  async function createRoom() {
+    const created = await rest('POST', '/api/matches', 'host')
+    assert.equal(created.status, 201)
+    const { matchId, joinCode } = created.data
+    const joined = await rest('POST', `/api/matches/${joinCode}/join`, userId, { squadName: 'Riddle team', displayName: userId })
+    assert.equal(joined.status, 200)
+    const { squadId } = joined.data.squad
+    await db.collection('hubs').updateMany({ matchId, hubId: { $nin: ['H1', 'H3'] } }, { $set: { status: 'offline' } })
+    await db.collection('squads').updateOne({ matchId, squadId }, { $set: { role: 'chor' } })
+    await db.collection('matches').updateOne({ matchId }, {
+      $set: { status: 'half1', startedAt: new Date(), phaseEndsAt: new Date(Date.now() + 180_000), nextTickAt: new Date(Date.now() + 180_000) },
+    })
+    return { matchId, squadId }
+  }
+  async function readClue({ matchId }) {
+    const result = await rest('GET', `/api/matches/${matchId}/state`, userId)
+    assert.equal(result.status, 200)
+    return result.data.squad.activeClue
+  }
+  async function issue(room) {
+    const { matchId, squadId } = room
+    const previous = await readClue(room)
+    await db.collection('hubs').updateOne({ matchId, hubId: 'H1' }, {
+      $set: { activeTimers: [{ timerId: 'test-riddle-steal', squadId, kind: 'steal', endsAt: new Date(1), payoutPreview: 300 }] },
+    })
+    await db.collection('matches').updateOne({ matchId }, { $set: { nextTickAt: new Date(0) } })
+    return until(async () => {
+      const current = await readClue(room)
+      return current?.riddle && current.riddle !== previous?.riddle && current
+    }, 'a fresh riddle for the steal at H1')
+  }
+
+  const first = await createRoom()
+  const second = await createRoom()
+  const firstSocket = await player(userId, first.matchId)
+  await db.collection('hubs').updateOne({ matchId: first.matchId, hubId: 'H3' }, { $set: { status: 'offline' } })
+  await db.collection('hubs').updateOne({ matchId: first.matchId, hubId: 'H2' }, { $set: { status: 'active' } })
+  assert.match((await scan(firstSocket, 'H1')).error, /at least two hub numbers away/)
+  await db.collection('hubs').updateOne({ matchId: first.matchId, hubId: 'H3' }, { $set: { status: 'active' } })
+  const dealt = await Promise.all([issue(first), issue(second)])
+  for (let index = 0; index < riddleTemplates.length; index++) dealt.push(await issue(first))
+  await db.collection('squads').updateOne(first, { $unset: { 'activeClue.clueId': '' }, $set: { 'activeClue.targetHubId': 'H2' } })
+  await stop()
+  await boot()
+  const migrated = await readClue(first)
+  assert.ok(migrated.riddle)
+  dealt.push(migrated, await issue(second))
+  assert.ok(dealt.every(({ targetHubId, riddle }) => targetHubId === undefined && bank.has(riddle)))
+  assert.equal(new Set(dealt.map(({ riddle }) => riddle)).size, dealt.length)
+  const resumed = await player(userId, first.matchId)
+  assert.equal((await submit(resumed, migrated)).status, 'riddle_solved')
+  assert.equal((await readClue(first)).targetHubId, 'H3')
+  console.log('PASS no adjacent deposit, hidden targets across matches, no repeats across restarts, and legacy clue upgrade')
+}
 
 async function test() {
   await testFixture.connect()
@@ -78,7 +152,10 @@ async function test() {
   let police = await player(side(policeA, 'a'), matchId)
   for (let i = 0; i < 2; i++) assert.equal((await scan(a, 'H1')).status, 'waiting_for_teammate')
   assert.equal((await state()).hubs[0].activeTimerCount, 0)
+  assert.ok((await state(side(chorA, 'b'))).squad.pendingScans.H1 > Date.now())
+  assert.deepEqual((await state(side(policeA, 'a'))).squad.pendingScans, {})
   assert.equal((await scan(b, 'H1')).status, 'steal_started')
+  assert.deepEqual((await state(side(chorA, 'a'))).squad.pendingScans, {})
   let timer = (await state()).hubs[0].activeTimers[0]
   assert.ok(Date.parse(timer.endsAt) - Date.now() > 13_000)
   console.log('PASS health, authenticated start, distinct duo quorum and 15-second steal timer')
@@ -98,30 +175,42 @@ async function test() {
   assert.equal(afterSteal.hubCooldowns.H1, Date.parse(timer.endsAt) + 240_000)
   assert.equal(Date.parse(afterSteal.getawayUntil), Date.parse(timer.endsAt) + 10_000)
   assert.notEqual(clue.targetHubId, 'H1')
-  assert.match(clue.pin, /^\d{4}$/)
-  assert.equal((await state(side(chorA, 'b'))).squad.activeClue.pin, clue.pin)
+  assert.doesNotMatch(clue.riddle, /\bH[1-6]\b/)
+  assert.deepEqual((await state(side(chorA, 'b'))).squad.activeClue, clue)
+  assert.deepEqual(Object.keys(clue).sort(), ['clueId', 'pinExpiresAt', 'riddle'])
   assert.equal(policeClue, false)
-  assert.doesNotMatch(JSON.stringify(await state(side(policeA, 'a'))), /pin(Hash|Nonce|ExpiresAt)?"/)
-  const wrongPin = clue.pin === '0000' ? '0001' : '0000'
-  assert.equal((await scan(a, clue.targetHubId, wrongPin)).ok, false)
-  assert.equal((await scan(a, clue.targetHubId, clue.pin)).status, 'waiting_for_teammate')
-  assert.equal((await scan(b, clue.targetHubId, clue.pin)).status, 'deposit_started')
-  timer = (await state()).hubs.find(({ hubId }) => hubId === clue.targetHubId).activeTimers[0]
+  for (const viewer of ['host', side(policeA, 'a'), side(chorB, 'a')]) {
+    assert.doesNotMatch(JSON.stringify(await state(viewer)), /"(?:activeClue|riddle|pin|pinHash|pinNonce)":(?!null)/)
+  }
+  assert.match((await scan(a, 'H3')).error, /Solve the riddle/)
+  const wrongAnswer = String(BigInt(solveRiddle(clue.riddle)) + 1n)
+  assert.equal((await submit(a, clue, wrongAnswer)).ok, false)
+  assert.equal((await state(side(chorA, 'a'))).squad.activeClue.targetHubId, undefined)
+  assert.equal((await submit(police, clue)).ok, false)
+  assert.equal((await submit(a, clue)).status, 'riddle_solved')
+  const revealed = (await state(side(chorA, 'b'))).squad.activeClue
+  const depositHub = revealed.targetHubId
+  assert.ok(hubGap('H1', depositHub) >= 2)
+  assert.equal((await scan(a, 'H1')).ok, false)
+  assert.equal((await scan(a, depositHub)).status, 'waiting_for_teammate')
+  assert.equal((await scan(b, depositHub)).status, 'deposit_started')
+  timer = (await state()).hubs.find(({ hubId }) => hubId === depositHub).activeTimers[0]
   assert.ok(Date.parse(timer.endsAt) - Date.now() > 18_000)
   const banked = await until(async () => {
     const view = await state(side(chorA, 'a')); return view.squad.totalCash === 300 && view
   }, '20-second deposit', 23_000)
   assert.equal(banked.squad.stats.steals, 1)
   assert.equal(banked.squad.unbankedCash, 0)
-  assert.equal(banked.hubs.find(({ hubId }) => hubId === clue.targetHubId).vaultPool, 300)
+  assert.equal(banked.hubs.find(({ hubId }) => hubId === depositHub).vaultPool, 300)
   assert.equal(banked.squad.activeClue, null)
-  console.log('PASS restart recovery, private clues and PIN validation, cooldown/getaway, 20-second deposit and score')
+  console.log('PASS restart recovery, riddle privacy, answer validation, cooldown/getaway and deposit score')
 
   await host('reset-cooldowns')
   await host(`squads/${chorA.squadId}/solo-override`, { enabled: true })
   await host(`squads/${chorB.squadId}/solo-override`, { enabled: true })
   b.close()
   const secondChor = await player(side(chorB, 'a'), matchId)
+  await db.collection('hubs').updateMany({ matchId, hubId: { $nin: ['H2', 'H4'] } }, { $set: { status: 'offline' } })
   assert.equal((await scan(secondChor, 'H2')).status, 'steal_started')
   // Force only this fixture timer due so the race can be set up without another 15-second wait.
   await db.collection('hubs').updateOne(hubDoc('H2'), { $set: { 'activeTimers.0.endsAt': new Date(Date.now() - 1) } })
@@ -129,10 +218,12 @@ async function test() {
   const reserve = await until(async () => {
     const view = (await state(side(chorB, 'a'))).squad; return view.unbankedCash === 450 && view
   }, 'reserve payout')
+  await db.collection('hubs').updateMany({ matchId, hubId: { $nin: ['H2', 'H4'] } }, { $set: { status: 'active' } })
   const storedClue = (await db.collection('squads').findOne(squadDoc(chorB))).activeClue
-  await db.collection('squads').updateOne(squadDoc(chorB), { $set: { 'activeClue.targetHubId': 'H4' } })
+  assert.equal((await submit(secondChor, reserve.activeClue)).status, 'riddle_solved')
+  assert.equal((await state(side(chorB, 'a'))).squad.activeClue.targetHubId, 'H4')
   assert.equal((await scan(a, 'H4')).status, 'steal_started')
-  assert.equal((await scan(secondChor, 'H4', reserve.activeClue.pin)).status, 'deposit_started')
+  assert.equal((await scan(secondChor, 'H4')).status, 'deposit_started')
   assert.equal((await state()).hubs[3].activeTimerCount, 2)
   const pa2 = await player(side(policeA, 'b'), matchId)
   const pb1 = await player(side(policeB, 'a'), matchId)
@@ -158,14 +249,23 @@ async function test() {
   assert.equal((await scan(pa2, 'H6')).status, 'freeze')
   assert.ok(Date.parse((await state(side(policeA, 'a'))).squad.freezeUntil) > Date.now() + 43_000)
   assert.equal((await scan(a, 'H3')).status, 'steal_started')
-  await db.collection('squads').updateOne(squadDoc(chorB), { $set: { unbankedCash: 300, activeClue: { ...storedClue, targetHubId: 'H3' } } })
+  await db.collection('squads').updateOne(squadDoc(chorB), {
+    $set: { unbankedCash: 300, getawayHubId: 'H1', activeClue: { ...storedClue, targetHubId: 'H3' } },
+  })
   assert.equal((await ack(pb1, 'report_issue', { hubId: 'H3', photo })).status, 'pending')
   const reported = await state()
   const report = reported.reports[0]
   assert.equal(reported.hubs[2].status, 'offline')
   assert.equal(report.status, 'pending')
   assert.equal(report.suspect, undefined)
-  assert.notEqual((await state(side(chorB, 'a'))).squad.activeClue.targetHubId, 'H3')
+  const rerouted = (await state(side(chorB, 'a'))).squad.activeClue
+  assert.equal(rerouted.targetHubId, undefined)
+  assert.notEqual(rerouted.riddle, reserve.activeClue.riddle)
+  assert.equal((await submit(secondChor, reserve.activeClue)).ok, false)
+  assert.equal((await submit(secondChor, rerouted)).status, 'riddle_solved')
+  const reroutedTarget = (await state(side(chorB, 'a'))).squad.activeClue.targetHubId
+  assert.notEqual(reroutedTarget, 'H3')
+  assert.ok(hubGap('H1', reroutedTarget) >= 2)
   assert.equal((await state(side(chorB, 'a'))).reports[0].photoUrl, undefined)
   const photoResponse = await fetch(api + report.photoUrl, { headers: { 'x-dev-user-id': 'host' } })
   assert.equal(photoResponse.status, 200)
@@ -203,6 +303,7 @@ async function test() {
   assert.equal(final.final, true)
   assert.equal((await state()).status, 'ended')
   console.log('PASS halftime reset, role swap and fresh duo quorum, Golden Surge and automatic final leaderboard')
+  await testRiddles()
 }
 
 test().catch((error) => { console.error(error, processUnderTest?.output); process.exitCode = 1 }).finally(async () => {

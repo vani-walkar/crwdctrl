@@ -3,8 +3,9 @@ import { useGame } from '../context/GameContext'
 import { issueReportLabels, type IssueReport, type ReviewDecision } from '../lib/issueReports'
 import ReportPhoto from './ReportPhoto'
 import { fetchDuoPhoto } from '../lib/duoApi'
+import { CountdownList } from './MatchTimers'
 
-function IssueReview({ report, hubName }: { report: IssueReport; hubName: string }) {
+function IssueReview({ report, hubName, now }: { report: IssueReport; hubName: string; now: number }) {
   const { reviewIssue } = useGame()
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(false)
@@ -45,6 +46,7 @@ function IssueReview({ report, hubName }: { report: IssueReport; hubName: string
         </span>
       </div>
       {report.reporter && <p className="muted">Reported by {report.reporter}{report.suspect && ` · Flagged squad ${report.suspect}`}</p>}
+      <CountdownList now={now} entries={[{ label: 'Report verification window', endsAt: report.verificationEndsAt }]} />
       {evidence && <ReportPhoto photo={evidence} alt={`Tamper evidence for ${hubName}`} />}
       {photoUrl && !evidence && <p role="status">{photoError ? 'Could not load the report photo.' : 'Loading report photo…'}</p>}
       {report.status === 'pending' && (
@@ -60,7 +62,7 @@ function IssueReview({ report, hubName }: { report: IssueReport; hubName: string
   )
 }
 
-export default function HostIssueReports() {
+export default function HostIssueReports({ now }: { now: number }) {
   const { hubs, issueReports } = useGame()
 
   return (
@@ -70,7 +72,7 @@ export default function HostIssueReports() {
       {issueReports.length > 0 && (
         <ul className="host-reports">
           {issueReports.map((report) => (
-            <IssueReview key={report.id} report={report}
+            <IssueReview key={report.id} report={report} now={now}
               hubName={hubs.find((hub) => hub.id === report.hubId)?.name ?? 'Campus hub'} />
           ))}
         </ul>

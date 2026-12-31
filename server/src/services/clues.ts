@@ -1,21 +1,44 @@
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
+import { createHmac, randomInt, randomUUID, timingSafeEqual } from 'node:crypto'
+import type { ClientSession } from 'mongoose'
 import { env } from '../config/env'
-import type { HubId } from '../config/gameConfig'
+import { hubIds, type HubId } from '../config/gameConfig'
+import { renderRiddle, riddleTemplates } from '../config/riddles'
+import { RiddleSequence } from '../models/RiddleSequence'
 
 const secret = env.GAME_PIN_SECRET ?? 'chor-police-local-development-pin-key'
 const digest = (purpose: string, value: string) => createHmac('sha256', secret).update(`${purpose}:${value}`).digest()
 
-export function cluePin(nonce: string) {
-  return String(digest('pin', nonce).readUInt32BE(0) % 10_000).padStart(4, '0')
+export async function initializeRiddleSequences() {
+  await RiddleSequence.init()
+  await RiddleSequence.bulkWrite(hubIds.map((_id) => ({
+    updateOne: { filter: { _id }, update: { $setOnInsert: { issued: 0, order: [] } }, upsert: true },
+  })))
 }
 
-export function createClue(targetHubId: HubId, hubName: string, pinExpiresAt: Date) {
+export async function createClue(sourceHubId: HubId, targetHubId: HubId, hubName: string, pinExpiresAt: Date, session: ClientSession) {
+  const sequence = await RiddleSequence.findByIdAndUpdate(sourceHubId, { $inc: { issued: 1 } }, { session, returnDocument: 'after' })
+  if (!sequence || !Number.isSafeInteger(sequence.issued)) throw new Error('Riddle sequence unavailable.')
+  const offset = (sequence.issued - 1) % riddleTemplates.length
+  if (offset === 0) {
+    const order = riddleTemplates.map((_, index) => index)
+    for (let index = order.length - 1; index > 0; index--) {
+      const selected = randomInt(index + 1)
+      const previous = order[index]
+      order[index] = order[selected]
+      order[selected] = previous
+    }
+    sequence.order = order
+    await sequence.save({ session })
+  }
+  // Reserve the prompt in the same transaction as the clue so concurrent matches cannot reuse it.
+  const round = Math.floor((sequence.issued - 1) / riddleTemplates.length)
+  const { question, answer } = renderRiddle(sourceHubId, sequence.order[offset], round)
   const pinNonce = randomUUID()
-  return { targetHubId, clueText: `Deposit at ${targetHubId} · ${hubName}.`, pinNonce, pinExpiresAt,
-    pinHash: digest('verify', `${pinNonce}:${cluePin(pinNonce)}`).toString('hex') }
+  return { targetHubId, clueText: `Deposit at ${targetHubId} · ${hubName}.`, clueId: randomUUID(), riddle: question, pinNonce, pinExpiresAt,
+    pinHash: digest('riddle', `${pinNonce}:${answer}`).toString('hex') }
 }
 
-export function verifyCluePin(clue: { pinNonce?: string | null; pinHash: string }, pin: string | undefined) {
-  if (!clue.pinNonce || !pin || !/^\d{4}$/.test(pin) || !/^[a-f\d]{64}$/i.test(clue.pinHash)) return false
-  return timingSafeEqual(digest('verify', `${clue.pinNonce}:${pin}`), Buffer.from(clue.pinHash, 'hex'))
+export function verifyClueAnswer(clue: { pinNonce?: string | null; pinHash: string }, answer: string) {
+  if (!clue.pinNonce || !/^\d{1,16}$/.test(answer) || !/^[a-f\d]{64}$/i.test(clue.pinHash)) return false
+  return timingSafeEqual(digest('riddle', `${clue.pinNonce}:${BigInt(answer)}`), Buffer.from(clue.pinHash, 'hex'))
 }

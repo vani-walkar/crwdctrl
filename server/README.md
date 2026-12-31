@@ -22,10 +22,15 @@ To start a match, join at least two squads with two players each. The host can e
 
 ## Gameplay protocol
 
-- `scan_hub` takes `{ hubId, enteredPin? }`. The acknowledgement includes `ok`, a message, and a result such as `waiting_for_teammate`, `steal_started`, `deposit_started`, `bust`, `raid`, or `freeze`.
+- `scan_hub` takes `{ hubId }`. For deposits, both teammates scan the revealed hub within the duo scan window. The acknowledgement includes `ok`, a message, and a result such as `waiting_for_teammate`, `steal_started`, `deposit_started`, `bust`, `raid`, or `freeze`.
+- `solve_clue` takes `{ clueId, answer }`, where `answer` is a string of digits. A correct submission from either teammate reveals the deposit hub to their whole squad.
 - `report_issue` takes `{ hubId, photo: { type, data } }`. `data` is base64-encoded JPEG, PNG, or WebP, up to 256 KiB. The authenticated host retrieves the photo from the report's `photoUrl`.
 - All host writes use `POST /api/matches/:matchId/host/`. The endpoints are `start`, `halftime`, `reset-cooldowns`, `squads/:squadId/solo-override` with `{ enabled }`, and `reports/:reportId/resolve` with `{ status: "approved" }` or `{ status: "rejected" }`.
-- The server emits `match_state`, `hub_updated`, `squad_updated`, `private_clue`, `leaderboard_updated`, and `notification`. Only the owning Chor squad receives its clue and PIN. Photos are accessible only to the host.
+- The server emits `match_state`, `hub_updated`, `squad_updated`, `private_clue`, `leaderboard_updated`, and `notification`. The owning Chor squad receives the same riddle for both teammates. The server sends the destination only after a correct answer. Photos are accessible only to the host.
+
+Each of the six hubs has ten riddle templates. The API deals from the steal hub's shuffled set, with fresh numbers in each new round. MongoDB stores each hub's progress across matches and API restarts so a later clue never reuses a question. The API chooses randomly from active deposit hubs whose numbers differ from the steal hub by at least two. For example, H1 can lead to H3, H4, H5, or H6. A tamper reroute keeps the same distance rule and issues a fresh riddle. Reconnecting restores the current clue and its solved status.
+
+The Play screen shows live countdowns for the teammate scan window, steal and deposit, getaway, squad cooldown, raid cooldown, repeat bust cooldown, freeze, riddle expiry, and Golden Surge. Pending report cards show the remaining verification window. The host also sees squad and hub action timers. Players see their own squad's exact action timers and cooldowns, and the public raid cooldown for each hub.
 
 One qualifying police scan claims all eligible Chor squads at its hub as a single bust. A second qualifying police request can then raid the vault or incurs a freeze. An offline hub with a recent pending report can be verified by another squad's qualifying scan within 60 seconds. This reopens the hub and resolves the report without a gameplay payout. A rejected or false report reopens the hub and deducts 25% of the reporting squad's banked cash. An approved report keeps the hub offline and deducts 50% of the flagged squad's banked cash when there is a suspect.
 

@@ -2,12 +2,12 @@ import { useEffect, useState } from 'react'
 import { remainingTime, type Hub } from '../lib/gameRules'
 
 export function useClock() {
-  const [now, setNow] = useState(Date.now)
+  const [, setTick] = useState(0)
   useEffect(() => {
-    const interval = window.setInterval(() => setNow(Date.now()), 1000)
+    const interval = window.setInterval(() => setTick((tick) => tick + 1), 1000)
     return () => window.clearInterval(interval)
   }, [])
-  return now
+  return Date.now()
 }
 
 export function HubBadges({ hub, now }: { hub: Hub; now: number }) {

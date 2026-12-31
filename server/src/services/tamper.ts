@@ -41,7 +41,7 @@ export async function reportTamper(game: GameTransaction, userId: string, hubId:
   hub.status = 'offline'
   hub.isGolden = false
   for (const entry of state.squads) {
-    if (entry.activeClue?.targetHubId === hubId) routeClue(state, entry, entry.getawayHubId ?? undefined)
+    if (entry.activeClue?.targetHubId === hubId) await routeClue(state, entry, session)
   }
   return { status: 'pending', message: `Report submitted. ${hubId} is offline pending review.` }
 }
@@ -62,7 +62,7 @@ export async function resolveTamper(game: GameTransaction, reportId: string, sta
   if (!approved) {
     const hub = state.hubs.find(({ hubId }) => hubId === report.hubId)
     if (hub) hub.status = 'active'
-    if (live(state)) restoreUnroutedClues(state)
+    if (live(state)) await restoreUnroutedClues(state, session)
   }
   return { status, message: `Report ${approved ? 'approved' : 'dismissed'}.` }
 }

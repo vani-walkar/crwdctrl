@@ -7,7 +7,6 @@ import { Hub } from '../models/Hub'
 import { Match } from '../models/Match'
 import { Squad } from '../models/Squad'
 import { TamperReport } from '../models/TamperReport'
-import { cluePin } from './clues'
 
 export class MatchError extends Error {
   constructor(readonly status: number, message: string) {
@@ -97,6 +96,17 @@ export async function readMatchState(matchId: string, session: ClientSession) {
 
 export type MatchState = Awaited<ReturnType<typeof loadMatchState>>
 
+function squadTimers(squad: MatchState['squads'][number]) {
+  return {
+    freezeUntil: squad.freezeUntil,
+    getawayUntil: squad.getawayUntil,
+    getawayHubId: squad.getawayHubId,
+    pendingScans: squad.soloOverride ? {} : squad.pendingScans ?? {},
+    hubCooldowns: squad.hubCooldowns ?? {},
+    bustCooldowns: Object.values(squad.recentBusts ?? {}),
+  }
+}
+
 export function viewFor({ match, hubs, squads, reports }: MatchState, userId: string) {
   const isHost = match.createdBy === userId
   const squad = squads.find(({ members }) => members.some((member) => member.userId === userId))
@@ -109,10 +119,14 @@ export function viewFor({ match, hubs, squads, reports }: MatchState, userId: st
     startedAt: match.startedAt,
     phaseEndsAt: match.phaseEndsAt,
     halfDurationSec: match.halfDurationSec,
+    goldenSurgeStartsAt: match.phaseEndsAt && (match.status === 'half1' || match.status === 'half2') &&
+      hubs.some((hub) => hub.status === 'active' && match.goldenHubIds.includes(hub.hubId))
+      ? +match.phaseEndsAt - gameConfig.goldenSurgeDurationMs : undefined,
     lobbyVersion: match.lobbyVersion ?? 0,
     isHost,
     reports: reports.map((report) => ({
       id: report._id.toString(), hubId: report.hubId, status: report.status, createdAt: report.createdAt,
+      verificationEndsAt: report.status === 'pending' ? +report.createdAt + gameConfig.tamperLookbackMs : undefined,
       ...(isHost ? {
         photoUrl: report.photoUrl,
         reporter: squads.find((entry) => entry.squadId === report.reportedBySquadId)?.name,
@@ -139,7 +153,8 @@ export function viewFor({ match, hubs, squads, reports }: MatchState, userId: st
       totalCash: entry.totalCash,
       stats: entry.stats,
       memberCount: entry.members.length,
-      ...(isHost ? { members: entry.members.map(({ displayName }) => ({ displayName })), role: entry.role, soloOverride: entry.soloOverride } : {}),
+      ...(isHost ? { members: entry.members.map(({ displayName }) => ({ displayName })), role: entry.role, soloOverride: entry.soloOverride,
+        ...squadTimers(entry) } : {}),
     })),
     squad: squad && {
       squadId: squad.squadId,
@@ -149,15 +164,13 @@ export function viewFor({ match, hubs, squads, reports }: MatchState, userId: st
       soloOverride: squad.soloOverride,
       totalCash: squad.totalCash,
       unbankedCash: squad.unbankedCash,
-      activeClue: squad.activeClue && {
-        targetHubId: squad.activeClue.targetHubId,
-        clueText: squad.activeClue.clueText,
+      activeClue: squad.activeClue?.clueId ? {
+        clueId: squad.activeClue.clueId,
+        riddle: squad.activeClue.riddle,
         pinExpiresAt: squad.activeClue.pinExpiresAt,
-        pin: squad.activeClue.pinNonce ? cluePin(squad.activeClue.pinNonce) : undefined,
-      },
-      getawayUntil: squad.getawayUntil,
-      freezeUntil: squad.freezeUntil,
-      hubCooldowns: squad.hubCooldowns ?? {},
+        ...(squad.activeClue.solvedAt ? { targetHubId: squad.activeClue.targetHubId, clueText: squad.activeClue.clueText } : {}),
+      } : null,
+      ...squadTimers(squad),
       stats: squad.stats,
     },
   }

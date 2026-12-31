@@ -10,6 +10,7 @@ export interface IssueReport {
   reporter?: string
   suspect?: string
   submittedAt: number
+  verificationEndsAt?: number
   status: 'pending' | 'false_report' | ReviewDecision
 }
 

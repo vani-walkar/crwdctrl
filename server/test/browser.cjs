@@ -2,6 +2,7 @@ const assert = require('node:assert/strict')
 const { resolve } = require('node:path')
 const { chromium } = require('playwright')
 const { fixture, testProcess, until } = require('./fixture.cjs')
+const { solveRiddle } = require('./solve-riddle.cjs')
 
 const webPort = process.env.DUO_TEST_WEB_PORT ?? '37403'
 const origin = `http://127.0.0.1:${webPort}`
@@ -9,6 +10,7 @@ const testFixture = fixture({ port: process.env.DUO_TEST_API_PORT ?? '37402', cl
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 const heading = (page, name) => page.getByRole('heading', { name, exact: true })
 const visibleText = (page, text, timeout) => page.getByText(text, { exact: true }).waitFor({ timeout })
+const liveTimer = (page, name) => page.getByRole('region', { name: 'Live timers' }).getByRole('timer', { name, exact: true })
 
 async function scan(page, hub) {
   await button(page.locator('.simulator'), hub).click()
@@ -17,8 +19,11 @@ async function scan(page, hub) {
 async function duoScan([first, second], hub, completedMessage) {
   await scan(first, hub)
   await visibleText(first, 'Waiting for your teammate to scan this hub.')
+  const window = `Teammate scan window at ${hub}`
+  await liveTimer(second, window).waitFor()
   await scan(second, hub)
   await visibleText(second, completedMessage)
+  await liveTimer(first, window).waitFor({ state: 'hidden' })
 }
 
 async function player(browser, code, name, squad) {
@@ -63,18 +68,44 @@ async function playMatch(browser, restartApi) {
   const chor = roles[0] === 'Chor' ? [oneA, oneB] : [twoA, twoB]
   const police = roles[0] === 'Police' ? [oneA, oneB] : [twoA, twoB]
   const policeName = roles[0] === 'Police' ? 'Team One' : 'Team Two'
+  const chorName = roles[0] === 'Chor' ? 'Team One' : 'Team Two'
+  await liveTimer(chor[0], 'Golden Surge starts in').waitFor()
   await duoScan(chor, 'H1', 'Steal timer started.')
-  const clue = chor[0].locator('.clue')
-  await clue.waitFor({ timeout: 22_000 })
-  const clueText = await clue.innerText()
-  const clueDetails = clueText.match(/Deposit at (H[1-6]).*PIN (\d{4})/)
-  assert.ok(clueDetails, 'The Chor duo should see the clue hub and PIN')
-  const [, target, pin] = clueDetails
+  const steal = liveTimer(chor[0], 'Steal at H1')
+  const initial = await steal.innerText()
+  assert.match(initial, /^0:(?:0[1-9]|1[0-5])$/)
+  await host.locator('#host-hub-H1').getByRole('timer', { name: `Steal at H1 (${chorName})`, exact: true }).waitFor()
+  assert.equal(await liveTimer(police[0], 'Steal at H1').count(), 0)
+  await until(async () => (await steal.innerText()) !== initial, 'the steal countdown to change')
+  const riddle = chor[0].locator('.deposit-riddle')
+  await riddle.waitFor({ timeout: 22_000 })
+  const question = await riddle.innerText()
+  assert.equal(await chor[1].locator('.deposit-riddle').innerText(), question)
+  assert.doesNotMatch(question, /\bH[1-6]\b/)
+  assert.equal(await chor[0].locator('.clue').count(), 0)
+  assert.equal(await chor[1].locator('.clue').count(), 0)
+  assert.equal(await police[0].locator('.deposit-riddle').count(), 0)
+  await liveTimer(chor[0], 'Getaway at H1').waitFor()
+  await liveTimer(chor[0], 'Squad cooldown at H1').waitFor()
+  await liveTimer(chor[0], 'Deposit riddle expires in').waitFor()
+  const answer = solveRiddle(question)
+  const input = chor[0].getByLabel('Riddle answer')
+  await input.fill(String(BigInt(answer) + 1n))
+  await button(chor[0], 'Submit answer').click()
+  await visibleText(chor[0], 'That answer is incorrect. Try again.')
+  assert.equal(await chor[0].locator('.clue').count(), 0)
+  await input.fill(answer)
+  await button(chor[0], 'Submit answer').click()
+  const clueText = await chor[0].locator('.clue').innerText()
+  const clueDetails = clueText.match(/Deposit at (H[3-6])/)
+  assert.ok(clueDetails, 'A steal at H1 should unlock a deposit between H3 and H6')
+  const [, target] = clueDetails
   assert.equal(await chor[1].locator('.clue').innerText(), clueText)
-  assert.equal(await police[0].getByLabel('Deposit PIN').count(), 0)
-  await Promise.all(chor.map((page) => page.getByLabel('Deposit PIN').fill(pin)))
+  assert.equal(await police[0].locator('.clue').count(), 0)
   await duoScan(chor, target, 'Deposit timer started.')
+  await liveTimer(chor[0], `Deposit at ${target}`).waitFor()
   await visibleText(chor[0].locator('.play-summary .cash'), '₹300', 27_000)
+  await liveTimer(chor[0], `Squad cooldown at ${target}`).waitFor()
 
   const scanner = button(chor[0], 'Scan hub QR')
   await until(() => scanner.isEnabled(), 'scanner before the restart')
@@ -87,9 +118,13 @@ async function playMatch(browser, restartApi) {
   await duoScan(chor, nextHub, 'Steal timer started.')
   await duoScan(police, nextHub, `Bust at ${nextHub}. ₹0 seized.`)
   await visibleText(chor[0].locator('.play-summary .cash'), '₹200')
+  await liveTimer(police[0], 'Repeat bust cooldown').waitFor()
   await duoScan(police, target, 'Vault raided. ₹300 seized.')
   await visibleText(police[0].locator('.play-summary .cash'), '₹300')
-  console.log('PASS browser steal, private clue, PIN deposit, bust and vault raid')
+  await liveTimer(police[0], `Raid cooldown at ${target}`).waitFor()
+  await duoScan(police, target, 'False scan. Your squad is frozen for 45 seconds.')
+  await liveTimer(police[0], 'Scanner frozen').waitFor()
+  console.log('PASS browser steal, private riddle, hidden destination until correct answer, spaced deposit, bust and vault raid')
 
   const reportHub = chor[0].locator('#hub-H6')
   await button(reportHub, 'Report Hub Issue').click()
@@ -98,6 +133,8 @@ async function playMatch(browser, restartApi) {
   await button(dialog, 'Send to host').click()
   await visibleText(reportHub, 'Offline')
   const review = host.locator('.host-report').filter({ hasText: 'H6' })
+  await review.getByRole('timer', { name: 'Report verification window' }).waitFor()
+  await reportHub.getByRole('timer', { name: 'Report verification window' }).waitFor()
   const photo = review.getByRole('img', { name: /Tamper evidence/ })
   await photo.waitFor()
   await until(() => photo.evaluate((image) => image.complete && image.naturalWidth > 0), 'decoded host photo')
@@ -109,6 +146,8 @@ async function playMatch(browser, restartApi) {
 
   await button(host, 'Start second half').click()
   await Promise.all(players.map((page, index) => visibleText(page.locator('.play-summary'), roles[index] === 'Chor' ? 'POLICE' : 'CHOR')))
+  await liveTimer(police[0], 'Scanner frozen').waitFor({ state: 'hidden' })
+  await liveTimer(police[0], `Raid cooldown at ${target}`).waitFor({ state: 'hidden' })
   const matchId = await host.evaluate((api) => sessionStorage.getItem(`chor-police-duo:${api}`), testFixture.url)
   assert.ok(matchId)
   // Advance the test clock to full time through the persisted deadline and let the real ticker finish the match.

@@ -1,7 +1,7 @@
 import { gameApiUrl, gameIdentity } from './gameSocket'
-import type { Hub, HubId } from './gameRules'
+import type { Hub, HubId, SquadTimerState } from './gameRules'
 
-interface DuoSquad {
+interface DuoSquad extends Omit<SquadTimerState, 'freezeUntil' | 'getawayUntil'> {
   squadId: string
   name: string
   totalCash: number
@@ -13,8 +13,7 @@ interface DuoSquad {
   unbankedCash?: number
   freezeUntil?: string
   getawayUntil?: string
-  hubCooldowns?: Partial<Record<HubId, number>>
-  activeClue?: { targetHubId: HubId; clueText?: string; pin?: string; pinExpiresAt?: string } | null
+  activeClue?: { clueId: string; targetHubId?: HubId; clueText?: string; riddle?: string; pinExpiresAt?: string } | null
 }
 
 export interface DuoState {
@@ -23,13 +22,14 @@ export interface DuoState {
   status: 'lobby' | 'half1' | 'halftime' | 'half2' | 'ended'
   startedAt?: string
   phaseEndsAt?: string
+  goldenSurgeStartsAt?: number
   halfDurationSec: number
   lobbyVersion: number
   isHost: boolean
   hubs: (Pick<Hub, 'name' | 'zone' | 'coordinates' | 'status' | 'vaultPool'> & {
     hubId: HubId
     activeTimerCount: number
-    activeTimers: { endsAt: string; kind: 'steal' | 'deposit' }[]
+    activeTimers: { timerId: string; squadId: string; endsAt: string; kind: 'steal' | 'deposit' }[]
     isGolden: boolean
     isReserve: boolean
     raidCooldownUntil?: string
@@ -37,7 +37,7 @@ export interface DuoState {
   squads: DuoSquad[]
   squad?: DuoSquad
   reports?: { id: string; hubId: HubId; status: 'pending' | 'approved' | 'rejected' | 'false_report'; createdAt: string;
-    photoUrl?: string; reporter?: string; suspect?: string }[]
+    photoUrl?: string; reporter?: string; suspect?: string; verificationEndsAt?: number }[]
 }
 
 export class DuoApiError extends Error {

@@ -5,13 +5,14 @@ import { env } from '../config/env'
 import { verifyIdentity } from '../middleware/verifyAuth'
 import { loadMatchState, MatchError, viewFor, type MatchState } from '../services/matches'
 import { hubIds } from '../config/gameConfig'
-import { changeGame, scanHub, type GameTransaction, type GameUpdate } from '../services/gameEngine'
+import { changeGame, scanHub, solveDepositRiddle, type GameTransaction, type GameUpdate } from '../services/gameEngine'
 import { reportTamper } from '../services/tamper'
 
 const joinPayload = z.strictObject({ matchId: z.uuid() })
 const matchRoom = (matchId: string) => `match:${matchId}`
 const squadRoom = (matchId: string, squadId: string) => `${matchRoom(matchId)}:squad:${squadId}`
-const scanPayload = z.strictObject({ hubId: z.enum(hubIds), enteredPin: z.string().regex(/^\d{4}$/).optional() })
+const scanPayload = z.strictObject({ hubId: z.enum(hubIds) })
+const solvePayload = z.strictObject({ clueId: z.uuid(), answer: z.string().regex(/^\d{1,16}$/) })
 const photoPayload = z.strictObject({ hubId: z.enum(hubIds), photo: z.strictObject({ type: z.string(), data: z.string().max(349528) }) })
 
 export function configureSocket(http: HttpServer) {
@@ -94,11 +95,12 @@ export function configureSocket(http: HttpServer) {
       }
     })
 
-    function action<T>(event: string, schema: z.ZodType<T>, apply: (game: GameTransaction, payload: T) => Promise<Omit<GameUpdate, 'state'>>) {
+    type ActionResult = Omit<GameUpdate, 'state'>
+    function action<T>(event: string, schema: z.ZodType<T>, apply: (game: GameTransaction, payload: T) => ActionResult | Promise<ActionResult>) {
       socket.on(event, async (input: unknown, reply: unknown) => {
         if (typeof reply !== 'function') return
         const payload = schema.safeParse(input)
-        if (!payload.success) return reply({ ok: false, error: 'Invalid hub, PIN, or photo.' })
+        if (!payload.success) return reply({ ok: false, error: 'Invalid hub, riddle answer, or photo.' })
         if (!matchId || sessions.get(matchId)?.get(userId)?.socketId !== socket.id) {
           return reply({ ok: false, error: 'Join the match on this connection first.' })
         }
@@ -113,7 +115,8 @@ export function configureSocket(http: HttpServer) {
       })
     }
 
-    action('scan_hub', scanPayload, (game, { hubId, enteredPin }) => scanHub(game, userId, hubId, enteredPin))
+    action('scan_hub', scanPayload, (game, { hubId }) => scanHub(game, userId, hubId))
+    action('solve_clue', solvePayload, (game, { clueId, answer }) => solveDepositRiddle(game, userId, clueId, answer))
     action('report_issue', photoPayload, (game, { hubId, photo }) => reportTamper(game, userId, hubId, photo))
 
     socket.on('disconnect', () => {
@@ -138,7 +141,7 @@ export function configureSocket(http: HttpServer) {
     }
     if (state.squad && changed(state.squad, previous.squad)) socket.emit('squad_updated', state.squad)
     const clue = state.squad?.activeClue
-    if (clue?.pin && state.squad && changed(clue, previous.squad?.activeClue)) {
+    if (clue?.riddle && state.squad && changed(clue, previous.squad?.activeClue)) {
       const room = squadRoom(state.matchId, state.squad.squadId)
       if (clueRooms && !clueRooms.has(room)) {
         clueRooms.add(room)

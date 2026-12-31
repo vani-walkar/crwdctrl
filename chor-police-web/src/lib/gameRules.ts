@@ -2,6 +2,15 @@ export const hubIds = ['H1', 'H2', 'H3', 'H4', 'H5', 'H6'] as const
 export type HubId = (typeof hubIds)[number]
 export type Role = 'CHOR' | 'POLICE'
 
+export interface SquadTimerState {
+  freezeUntil?: number
+  getawayUntil?: number
+  getawayHubId?: HubId
+  pendingScans?: Partial<Record<HubId, number>>
+  hubCooldowns?: Partial<Record<HubId, number>>
+  bustCooldowns?: number[]
+}
+
 export interface Hub {
   id: HubId
   name: string
@@ -10,7 +19,7 @@ export interface Hub {
   status: 'active' | 'offline'
   activeTimers: number[]
   activeTimerCount?: number
-  gameTimers?: { kind: 'steal' | 'deposit'; endsAt: number }[]
+  gameTimers?: { timerId: string; squadId: string; kind: 'steal' | 'deposit'; endsAt: number }[]
   raidCooldownUntil?: number
   isReserve?: boolean
   isGolden?: boolean

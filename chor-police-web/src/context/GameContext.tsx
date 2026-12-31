@@ -1,10 +1,10 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { createGameSocket, gameApiUrl, isDuoApi, isLocalDemo } from '../lib/gameSocket'
 import { DuoApiError, requestDuoState, type DuoState } from '../lib/duoApi'
-import { hubIds, type Hub, type HubId, type Role } from '../lib/gameRules'
+import { hubIds, type Hub, type HubId, type Role, type SquadTimerState } from '../lib/gameRules'
 import type { IssueReport, ReviewDecision } from '../lib/issueReports'
 
-interface Squad {
+interface Squad extends SquadTimerState {
   squadId?: string
   name: string
   totalCash: number
@@ -15,9 +15,6 @@ interface Squad {
   members?: { displayName: string }[]
   soloOverride?: boolean
   unbankedCash?: number
-  freezeUntil?: number
-  getawayUntil?: number
-  hubCooldowns?: Partial<Record<HubId, number>>
 }
 
 interface WireReport extends Omit<IssueReport, 'photo'> {
@@ -31,12 +28,13 @@ interface Room {
   status: 'lobby' | 'started' | 'finished'
   half: 1 | 2
   deadline?: number
+  goldenSurgeStartsAt?: number
   isHost: boolean
   hubs: Hub[]
   squads: Squad[]
   squad?: Squad
   role?: Role
-  activeClue?: { targetHubId: HubId; clueText?: string; pin?: string; pinExpiresAt?: string }
+  activeClue?: { clueId?: string; targetHubId?: HubId; clueText?: string; riddle?: string; pinExpiresAt?: string }
   issueReports: WireReport[]
 }
 
@@ -54,7 +52,8 @@ const dateMs = (value?: string) => value ? Date.parse(value) : undefined
 function duoScore(squad: DuoState['squads'][number]): Squad {
   return { squadId: squad.squadId, name: squad.name, totalCash: squad.totalCash, ...squad.stats,
     memberCount: squad.memberCount, members: squad.members, soloOverride: squad.soloOverride, unbankedCash: squad.unbankedCash,
-    freezeUntil: dateMs(squad.freezeUntil), getawayUntil: dateMs(squad.getawayUntil), hubCooldowns: squad.hubCooldowns }
+    freezeUntil: dateMs(squad.freezeUntil), getawayUntil: dateMs(squad.getawayUntil), getawayHubId: squad.getawayHubId,
+    pendingScans: squad.pendingScans, hubCooldowns: squad.hubCooldowns, bustCooldowns: squad.bustCooldowns }
 }
 
 function duoRoom(state: DuoState): Room {
@@ -64,10 +63,11 @@ function duoRoom(state: DuoState): Room {
     status: state.status === 'lobby' ? 'lobby' : state.status === 'ended' ? 'finished' : 'started',
     half,
     deadline: dateMs(state.phaseEndsAt),
+    goldenSurgeStartsAt: state.goldenSurgeStartsAt,
     isHost: state.isHost,
     hubs: state.hubs.map(({ hubId, activeTimers, raidCooldownUntil, ...hub }) => ({ ...hub, id: hubId,
       activeTimers: activeTimers.map(({ endsAt }) => Date.parse(endsAt)), raidCooldownUntil: dateMs(raidCooldownUntil),
-      gameTimers: activeTimers.map(({ kind, endsAt }) => ({ kind, endsAt: Date.parse(endsAt) })),
+      gameTimers: activeTimers.map(({ endsAt, ...timer }) => ({ ...timer, endsAt: Date.parse(endsAt) })),
     })),
     squads: state.squads.map(duoScore),
     squad: state.squad && duoScore(state.squad),
@@ -296,7 +296,11 @@ function useLiveGame() {
         setRoom(undefined)
       }
     },
-    scanHub: (hubId: HubId, enteredPin?: string) => run(isDuoApi ? 'scan_hub' : 'game:scan', isDuoApi ? { hubId, enteredPin } : { hubId }),
+    scanHub: (hubId: HubId) => run(isDuoApi ? 'scan_hub' : 'game:scan', { hubId }),
+    submitRiddle: async (clueId: string, answer: string) => {
+      const result = await request('solve_clue', { clueId, answer })
+      if (result.message) setMessage(result.message)
+    },
     swapRoles: () => { void hostAction('halftime', 'game:halftime') },
     resetCooldowns: () => { void hostAction('reset-cooldowns', 'game:reset') },
     reportIssue: async (hubId: HubId, photo: Blob) => {
@@ -359,6 +363,7 @@ function DemoGameProvider({ children }: { children: ReactNode }) {
     startRoom: async () => { setRoom((current) => current && { ...current, status: 'started', deadline: Date.now() + halfMs }); return true },
     setSoloOverride: async () => false,
     leaveRoom: async () => { setRoom(undefined); setMessage(''); setReports([]) },
+    submitRiddle: async () => {},
     scanHub: async (hubId) => {
       const hub = room?.hubs.find(({ id }) => id === hubId)
       if (!room?.squad || room.status !== 'started' || !hub) return false

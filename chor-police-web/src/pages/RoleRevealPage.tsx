@@ -16,7 +16,7 @@ const roleBriefings: Record<Role, { name: string; description: string }> = {
 }
 
 const duoBriefings: Record<Role, string> = {
-  CHOR: 'Scan with your teammate within 10 seconds to start a steal. When the timer completes, follow your private clue and use its PIN to deposit the cash.',
+  CHOR: 'Scan with your teammate within 10 seconds to start a steal. Submit the riddle answer to reveal the deposit hub, then scan there together.',
   POLICE: 'Scan with your teammate within 10 seconds to bust a Chor squad or raid a vault. An empty scan freezes your squad for 45 seconds.',
 }
 

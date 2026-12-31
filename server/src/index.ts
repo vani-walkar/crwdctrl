@@ -11,6 +11,8 @@ import { TamperReport } from './models/TamperReport'
 import { matchesRouter } from './routes/matches'
 import { configureSocket } from './socket'
 import { startMatchTicker } from './services/matchTicker'
+import { initializeRiddleSequences } from './services/clues'
+import { upgradeLegacyClues } from './services/gameEngine'
 
 const handleError: ErrorRequestHandler = (error, _request, response, next) => {
   if (response.headersSent) {
@@ -33,6 +35,8 @@ async function start() {
   if (env.MONGODB_URI) {
     await mongoose.connect(env.MONGODB_URI, { serverSelectionTimeoutMS: 10_000 })
     await Promise.all([Match.init(), Hub.init(), Squad.init(), ScanLog.init(), TamperReport.init()])
+    await initializeRiddleSequences()
+    await upgradeLegacyClues()
   }
 
   const app = express()
