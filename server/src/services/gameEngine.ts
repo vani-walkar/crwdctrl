@@ -46,8 +46,10 @@ export async function changeGame(matchId: string, apply: (game: GameTransaction)
     const now = Date.now()
     const oldPhase = state.match.status
     advanceGame(state, now)
+    const phaseBeforeAction = state.match.status
+    if (oldPhase !== phaseBeforeAction) await clearQuorumPings(matchId, session)
     const result = await apply({ state, session, now })
-    if (oldPhase !== state.match.status) await ScanLog.updateMany({ matchId, action: 'quorum_ping', 'meta.consumed': { $ne: true } }, { $set: { 'meta.consumed': true } }, { session })
+    if (phaseBeforeAction !== state.match.status) await clearQuorumPings(matchId, session)
     scheduleTick(state, now)
     await Match.replaceOne({ _id: state.match._id }, state.match, { session })
     for (const [index, hub] of state.hubs.entries()) {
@@ -58,6 +60,11 @@ export async function changeGame(matchId: string, apply: (game: GameTransaction)
     }
     return { state, ...result }
   }, { readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' } })
+}
+
+async function clearQuorumPings(matchId: string, session: ClientSession) {
+  await ScanLog.updateMany({ matchId, action: 'quorum_ping', 'meta.consumed': { $ne: true } },
+    { $set: { 'meta.consumed': true } }, { session })
 }
 
 function clearRound(squad: GameSquad) {

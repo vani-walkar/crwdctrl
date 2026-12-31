@@ -1,34 +1,18 @@
 const assert = require('node:assert/strict')
-const { spawn } = require('node:child_process')
 const { once } = require('node:events')
-const { setTimeout: delay } = require('node:timers/promises')
-const { randomUUID } = require('node:crypto')
-const { mongo: { MongoClient } } = require('mongoose')
 const { io } = require('../../chor-police-web/node_modules/socket.io-client')
+const { fixture, until } = require('./fixture.cjs')
 
-const uri = new URL(process.env.DUO_TEST_MONGODB_URI ?? 'mongodb://127.0.0.1:37028/?replicaSet=duoWeb')
-assert.equal(uri.protocol, 'mongodb:')
-assert.ok(['127.0.0.1', 'localhost'].includes(uri.hostname), 'Use a dedicated local MongoDB replica set for this test.')
-uri.pathname = `/duo_test_${randomUUID().replaceAll('-', '')}`
-const dbClient = new MongoClient(uri.href)
-const db = dbClient.db()
-const apiPort = process.env.DUO_TEST_API_PORT ?? '37401'
-const api = `http://127.0.0.1:${apiPort}`
+const hubs = Array.from({ length: 6 }, (_, index) => ({
+  hubId: `H${index + 1}`, name: `Fixture ${index + 1}`, zone: 'Test campus', golden: index === 5, isReserve: index === 1,
+  coordinates: { latitude: 19 + index / 1000, longitude: 72 + index / 1000 },
+}))
+const testFixture = fixture({ campusHubs: JSON.stringify(hubs) })
+const { url: api, db } = testFixture
 const json = { 'content-type': 'application/json' }
 const clients = []
 const photo = { type: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aVJkAAAAASUVORK5CYII=' }
 let processUnderTest
-let processOutput = ''
-
-async function until(probe, description, timeout = 7_000) {
-  const expires = Date.now() + timeout
-  while (Date.now() < expires) {
-    const value = await probe()
-    if (value) return value
-    await delay(200)
-  }
-  throw new Error(`Timed out waiting for ${description}`)
-}
 
 async function rest(method, path, userId, body) {
   const response = await fetch(api + path, {
@@ -38,27 +22,12 @@ async function rest(method, path, userId, body) {
 }
 
 async function stop() {
-  const child = processUnderTest
-  if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return
-  const exited = once(child, 'exit')
-  child.kill()
-  await exited
+  await processUnderTest?.stop()
 }
 
 async function boot() {
-  const hubs = Array.from({ length: 6 }, (_, index) => ({
-    hubId: `H${index + 1}`, name: `Fixture ${index + 1}`, zone: 'Test campus', golden: index === 5, isReserve: index === 1,
-    coordinates: { latitude: 19 + index / 1000, longitude: 72 + index / 1000 },
-  }))
-  processUnderTest = spawn(process.execPath, ['dist/index.js'], { cwd: require('node:path').resolve(__dirname, '..'), windowsHide: true, env: {
-    ...process.env, NODE_ENV: 'test', DEV_BYPASS_AUTH: 'true', DEV_SKIP_QUORUM: 'false', PORT: apiPort, MONGODB_URI: uri.href,
-    CAMPUS_HUBS_JSON: JSON.stringify(hubs),
-  } })
-  for (const stream of [processUnderTest.stdout, processUnderTest.stderr]) stream.on('data', (data) => { processOutput += data })
-  await until(async () => {
-    if (processUnderTest.exitCode !== null) throw new Error(processOutput)
-    try { const response = await fetch(`${api}/health`); return response.ok && (await response.json()).ok } catch { return false }
-  }, 'health endpoint', 20_000)
+  processUnderTest = testFixture.startApi()
+  await processUnderTest.ready()
 }
 
 async function player(userId, matchId) {
@@ -72,7 +41,7 @@ const ack = (socket, event, payload) => socket.timeout(7_000).emitWithAck(event,
 const scan = (socket, hubId, enteredPin) => ack(socket, 'scan_hub', { hubId, enteredPin })
 
 async function test() {
-  await dbClient.connect()
+  await testFixture.connect()
   await boot()
   const created = await rest('POST', '/api/matches', 'host')
   assert.equal(created.status, 201, JSON.stringify(created.data))
@@ -213,7 +182,13 @@ async function test() {
   assert.equal((await state()).hubs[4].status, 'active')
   console.log('PASS capped vault raid, raid cooldown and police freeze, tamper exclusion/reroute, photo privacy and review paths')
 
-  await host('halftime')
+  assert.equal((await scan(pb1, 'H1')).status, 'waiting_for_teammate')
+  // Let the next scan advance the half before the ticker sees the expired deadline.
+  await db.collection('matches').updateOne({ matchId }, {
+    $set: { phaseEndsAt: new Date(Date.now() - 1), nextTickAt: new Date(Date.now() + 60_000) },
+  })
+  assert.equal((await scan(pb2, 'H1')).status, 'waiting_for_teammate')
+  assert.equal((await scan(pb1, 'H1')).status, 'steal_started')
   const half2 = await state(side(chorB, 'a'))
   assert.equal(half2.status, 'half2')
   assert.equal(half2.squad.role, 'police')
@@ -227,12 +202,11 @@ async function test() {
   const [final] = await finalEvent
   assert.equal(final.final, true)
   assert.equal((await state()).status, 'ended')
-  console.log('PASS halftime reset and role swap, Golden Surge and automatic final leaderboard')
+  console.log('PASS halftime reset, role swap and fresh duo quorum, Golden Surge and automatic final leaderboard')
 }
 
-test().catch((error) => { console.error(error, processOutput); process.exitCode = 1 }).finally(async () => {
+test().catch((error) => { console.error(error, processUnderTest?.output); process.exitCode = 1 }).finally(async () => {
   for (const socket of clients) socket.close()
   await stop()
-  if (dbClient.topology?.isConnected()) await db.dropDatabase()
-  await dbClient.close()
+  await testFixture.close()
 })

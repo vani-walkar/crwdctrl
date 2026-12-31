@@ -2,6 +2,11 @@
   "name": "crwdctrl",
   "private": true,
   "scripts": {
-    "build": "npm --prefix server run build && npm --prefix chor-police-web run build"
+    "build": "npm --prefix server run build && npm --prefix chor-police-web run build",
+    "dev": "node scripts/dev.cjs",
+    "test:browser": "node server/test/browser.cjs"
+  },
+  "devDependencies": {
+    "playwright": "^1.66.1"
   }
 }

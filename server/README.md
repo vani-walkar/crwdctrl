@@ -6,6 +6,10 @@ With `DEV_BYPASS_AUTH=true`, pass a different `x-dev-user-id` on REST requests f
 
 ## Connect the web app
 
+For local development, install dependencies with `npm ci --prefix server` and `npm ci --prefix chor-police-web`. Set `MONGODB_URI` and `DEV_BYPASS_AUTH=true` in `server/.env`, then run `npm run dev` from the repository root. It builds and starts the API, waits for `/health`, and starts Vite. Open `http://localhost:5173/host`. Stop both processes with Ctrl+C. To run beside an existing instance, set `PORT` for the API and `DEV_WEB_PORT` for Vite before running the command.
+
+When running the processes separately, use the following settings.
+
 Set `VITE_SOCKET_URL=http://127.0.0.1:4000` in `chor-police-web/.env.local`, start or restart Vite, and open `http://localhost:5173/host`. Set the server's `CLIENT_ORIGIN` to the exact web address, including the port. If `VITE_SOCKET_URL` is empty, the frontend uses the original API when `VITE_API_URL` is set and otherwise opens its local demo.
 
 To start a match, join at least two squads with two players each. The host can enable a solo override for a squad when needed. The backend runs both halves, scores actions, and publishes final standings. Exiting the view closes the live connection and keeps the player's squad membership.
@@ -50,3 +54,5 @@ Deploy `chor-police-web` to Vercel with `VITE_SOCKET_URL` set to the Railway HTT
 ## Verification
 
 Run `npm run build` at the repository root. To run the Duo checklist, start a local MongoDB replica set and set `DUO_TEST_MONGODB_URI` to its loopback URI, build the server, then run `npm --prefix server run test:duo`. The suite uses an isolated, temporary database and starts its own API instance. The browser app can be exercised separately on `http://localhost:5173/host`.
+
+To run the browser gameplay test, install the root test dependency with `npm ci`, install the test browser with `npx playwright install chromium`, and run `npm run test:browser` from the root. You can set `DUO_TEST_BROWSER_CHANNEL=chrome` to use installed Google Chrome. The suite uses the same loopback replica-set setting as the API suite and starts its own API and Vite instances. It uses the development scan buttons and Chromium's simulated camera, so it runs without QR signs or phone hardware.
