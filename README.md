@@ -1,61 +1,93 @@
-Build the remaining frontend for the **Chor-Police** React + TypeScript + Vite PWA (`chor-police-web/`), styled to match the **CrwdCtrl** (`crwdctrl.in`) visual identity.
+# Chor-Police Duo
 
-### Visual & Theme Direction (CrwdCtrl Style)
-- **Light Mode Default + Theme Toggle:** Default to a clean, bright campus-platform light palette (off-white/crisp white surfaces, subtle neutral borders, dark ink text, and vibrant fest/event accent badges) with a toggle so players or hosts can switch to dark mode if preferred.
-- **Fest & Event Card Language:** Use structured cards, clean rounded corners, pill badges for hub status/roles (`CHOR`, `POLICE`, `ACTIVE`, `VAULT HEAT`, `OFFLINE`, `COOLDOWN`), and clear hierarchy—avoiding heavy terminal/debug styling.
-- **Outdoor Daylight Legibility:** Keep status counters (`₹` cash, timers, active clues, PIN prompts) bold and scannable in bright sunlight.
+Chor-Police Duo is a mobile-first campus chase game for two-player squads. Chor squads steal cash and solve riddles to find their deposit hubs. Police squads bust Chors or raid vaults. A separate host creates the match, starts play, and reviews hub issues.
 
-### Rules & Context
-- Follow the **Unified 6-Hub Model** already defined in `src/lib/gameRules.ts` and `src/context/GameContext.tsx`. Do not reintroduce fixed Bank/Vault hub types.
-- Keep all mock state and action signatures inside `src/context/GameContext.tsx` intact so we can swap the internals to Socket.io later without rewriting UI components.
-- Design mobile-first (max-width `448px` centered column on desktop, full-width on mobile).
-- Do not add backend, Firebase, or Socket.io code in this step.
+The React and Vite web app is a PWA. The TypeScript API uses Express, Socket.IO, and MongoDB to run the game, persist match state, and publish live updates.
 
-### Tasks (in order)
+## How to play
 
-1. **Install missing packages (if not already installed):**
-   - `react-router-dom`, `lucide-react`, `leaflet`, `@types/leaflet`, `html5-qrcode`, and `vite-plugin-pwa` (dev dependency).
+1. **Join a duo.** The host creates a room and shares its join code. Each teammate uses the same squad name. A standard match needs one host and at least two full duos.
+2. **Scan together.** Both teammates scan the same hub QR within 10 seconds. All six hubs support steals, deposits, and raids according to the squad's role and the game state.
+3. **Steal and deposit.** Chor squads complete a 15-second steal and receive a private numeric riddle. A correct answer from either teammate reveals the deposit hub to both. The server picks an active hub at least two hub numbers away from the steal hub. Both teammates scan there to start a 20-second deposit.
+4. **Bust or raid.** Police scans prioritize a bust at the hub. With no eligible bust, Police can raid an available vault for up to ₹400. A qualifying scan that yields neither outcome freezes the squad's scanner for 45 seconds.
+5. **Swap roles at halftime.** Matches run for two 35-minute halves. Banked scores carry over when roles swap. The final leaderboard ranks squads by banked cash.
 
-2. **Set Up CrwdCtrl-Inspired Theme Tokens & Light/Dark Toggle:**
-   - Define clean semantic CSS variables or Tailwind classes supporting a crisp light-first CrwdCtrl aesthetic (light background, white cards, subtle borders, bold primary accent, emerald for active clue targets, violet/amber for vault heat & surge states) with a quick theme toggle in the top header.
+## Run locally
 
-3. **Wire Routing & Bottom Navigation (`src/App.tsx`):**
-   - Wrap the app in `<GameProvider>` and `<BrowserRouter>`.
-   - Add routes for `/` (`LobbyPage`), `/play` (`PlayPage`), `/leaderboard` (`LeaderboardPage`), and `/host` (`HostPage`).
-   - Add a clean top bar (with `Chor-Police` + `CrwdCtrl` badge and theme toggle) and a fixed bottom navigation bar with links to all 4 pages.
+You need Node.js **22.12 or newer**, npm, and access to MongoDB Atlas or a running local MongoDB replica set. The API uses MongoDB transactions.
 
-4. **Create `src/components/CampusMap.tsx`:**
-   - Render a Leaflet map centered on campus with pins for `H1`–`H6` using placeholder coordinates (easy to swap later).
-   - Style pins and badges clearly on the map: **offline** (muted slate), **Chor's assigned Vault target** (emerald highlight), **Police heat ring** when `vaultPool > 0` (accent ring + tooltip showing `₹` pool), default active hub (brand accent).
-   - Show the user's live GPS dot via `navigator.geolocation.watchPosition` with a compact status pill (`GPS Live` / `GPS Off`).
+From the repository root, install the dependencies.
 
-5. **Create Camera & Issue Modals:**
-   - `src/components/QrScannerModal.tsx`: Live QR reader using `html5-qrcode` that parses `CHORPOLICE:H1`..`H6` and passes the hub ID to `scanHub()`. Include a clear close/cancel control.
-   - `src/components/ReportIssueModal.tsx`: Lets the player attach/capture a photo (`<input type="file" accept="image/*" capture="environment" />`) and submit a tamper report for a hub via `reportIssue(hubId)`.
+```sh
+npm ci
+npm ci --prefix server
+npm ci --prefix chor-police-web
+```
 
-6. **Update `src/pages/PlayPage.tsx`:**
-   - Embed `<CampusMap />` above the hub cards (passing `targetHubId={activeClue?.targetHubId}` and `onSelectHub`).
-   - Add a button to open `<QrScannerModal />` while keeping the `H1`–`H6` simulator buttons available for fast local testing.
-   - Update hub card status checks to use the unified model (`hub.status === 'offline'`, `hub.activeTimers.length > 0`, and `hub.vaultPool > 0`).
-   - Wire each hub's **Report Hub Issue** button to open `<ReportIssueModal />`.
+Copy [`server/.env.example`](server/.env.example) to `server/.env` and set `MONGODB_URI`. For example, if your local replica set is named `duoWeb` and listens on port `37028`, use these settings.
 
-7. **Build Remaining Pages:**
-   - `src/pages/LobbyPage.tsx`: Join code input, squad name card, role split summary (`60% Chors / 40% Police`, 2x35m halves), and primary CTA to enter `/play`.
-   - `src/pages/LeaderboardPage.tsx`: Unified `₹` leaderboard cards displaying the current squad's `totalCash`, `steals`, `busts`, and `raids` badges alongside mock rival squads.
-   - `src/pages/HostPage.tsx`: Host control cards to call `resetCooldowns()`, inspect hub statuses/`vaultPool` totals, and trigger a halftime role swap simulation.
+```dotenv
+MONGODB_URI=mongodb://127.0.0.1:37028/chorpolice?replicaSet=duoWeb
+DEV_BYPASS_AUTH=true
+DEV_SKIP_QUORUM=false
+```
 
-8. **Configure PWA:**
-   - Add `public/manifest.json` (name: `Chor-Police · CrwdCtrl`, standalone display, light/brand theme colors, placeholder icon paths).
-   - Update `vite.config.ts` with `vite-plugin-pwa` so the app is installable on mobile.
+For Atlas, use your connection string with the game database name in the path. Keep credentials in `server/.env`, which Git ignores.
 
-### Output Requirements
-- Verify `npm run build` succeeds with zero TypeScript errors.
-- Keep all components clean, small, and modular so this repo can be mounted later.
+```sh
+npm run dev
+```
 
-## Game API
+The dev command builds and starts the API, checks its health, and starts Vite. Open [Host controls](http://localhost:5173/host) to create a room. The API health endpoint is [http://127.0.0.1:4000/health](http://127.0.0.1:4000/health). In Windows PowerShell, `npm.cmd` works in place of `npm`.
 
-The [Chor-Police Duo API](server/README.md) contains the current game setup, campus hub configuration, deployment variables, and verification commands.
+For a desktop rehearsal, use **Open player lobby in a new tab** to join four test players as two duos. Use the **H1–H6** scan buttons on the Play page to run through gameplay without a camera.
 
-The [original Chor-Police Game API](chor-police-api/README.md) remains available for the earlier single-player-per-squad mode.
+<details>
+<summary>Start a local MongoDB replica set</summary>
 
+With `mongod` and `mongosh` installed, create an empty data directory outside the repository. Start MongoDB in one terminal with that directory as its data path.
 
+```sh
+mongod --dbpath "<existing-data-directory>" --bind_ip 127.0.0.1 --port 37028 --replSet duoWeb
+```
+
+Connect from another terminal.
+
+```sh
+mongosh "mongodb://127.0.0.1:37028/"
+```
+
+Run this once in the MongoDB shell. Use the local connection string above once the node becomes primary.
+
+```javascript
+rs.initiate({ _id: 'duoWeb', members: [{ _id: 0, host: '127.0.0.1:37028' }] })
+```
+
+</details>
+
+## Tests
+
+With the local replica set running, build and run the API and browser suites from the repository root.
+
+```sh
+npm run build
+npm --prefix server run test:duo
+npx playwright install chromium
+npm run test:browser
+```
+
+Both suites default to the loopback replica set shown above. Set `DUO_TEST_MONGODB_URI` to a different loopback URI if needed. Each suite starts its own API with a temporary database. The browser suite runs a host and two duos and uses a simulated camera.
+
+## Campus setup and deployment
+
+- Set `CAMPUS_HUBS_JSON` to configure the real names, zones, and coordinates of H1–H6. Download the [printable hub signs](server/campus-hub-signs.html), open the file in a browser, and print one page per hub.
+- Rehearse on phones with the physical signs. Use HTTPS for the camera and GPS checks. The QR code identifies the hub, and GPS shows player position on the campus map.
+- For a hosted match, see the [Railway and Vercel deployment guide](server/README.md#railway-and-vercel) for MongoDB Atlas, Firebase Anonymous Authentication, and service configuration.
+
+## Repository layout
+
+| Directory | Purpose |
+| --- | --- |
+| [`server/`](server/) | Duo API, game engine, persistence, and integration tests. See [the API guide](server/README.md). |
+| [`chor-police-web/`](chor-police-web/) | React web app and PWA for hosts and players. |
+| [`chor-police-api/`](chor-police-api/) | Earlier single-player-per-squad API. See [its setup guide](chor-police-api/README.md). |
